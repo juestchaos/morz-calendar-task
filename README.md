@@ -1,3 +1,5 @@
+<p align="center"><img src="icon.svg" width="96" alt="日历与任务"></p>
+
 # 日历与任务 · Calendar & Tasks
 
 Morz 原生插件：把日历视图放大到可用尺寸，支持农历与节日、彩色任务块、重叠任务分栏、Day Planner 日视图，并按 Tasks 语法读写任务。
@@ -5,7 +7,7 @@ Morz 原生插件：把日历视图放大到可用尺寸，支持农历与节日
 - 插件 id：`morz-calendar-tasks`
 - 仓库：`juestchaos/morz-calendar-task`
 - 作者：PKMer
-- 版本：0.3.3
+- 版本：0.3.4
 
 ## 安装
 

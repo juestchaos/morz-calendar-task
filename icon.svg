@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="日历与任务">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7cb8fb"/>
+      <stop offset="1" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 底板：自带底色，浅色与深色主题下都有足够对比 -->
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#tile)"/>
+
+  <!-- 装订环 -->
+  <rect x="20" y="9" width="4" height="10" rx="2" fill="#ffffff"/>
+  <rect x="40" y="9" width="4" height="10" rx="2" fill="#ffffff"/>
+
+  <!-- 日历纸 -->
+  <rect x="13" y="15" width="38" height="35" rx="6" fill="#ffffff"/>
+  <!-- 纸头（上圆下方） -->
+  <path d="M13 21a6 6 0 0 1 6-6h26a6 6 0 0 1 6 6v4H13z" fill="#2563eb"/>
+
+  <!-- 任务条：琥珀 + 浅蓝，绿色只留给「完成」标记 -->
+  <rect x="18.5" y="30.5" width="14" height="5.5" rx="2.75" fill="#fbbf24"/>
+  <rect x="35.5" y="30.5" width="6" height="5.5" rx="2.75" fill="#93c5fd"/>
+  <rect x="18.5" y="39.5" width="13" height="5.5" rx="2.75" fill="#93c5fd"/>
+
+  <!-- 完成标记 -->
+  <circle cx="47.5" cy="46.5" r="9.5" fill="#34d399" stroke="#ffffff" stroke-width="2.5"/>
+  <path d="M43.4 46.6l2.9 3 5.1-6" fill="none" stroke="#ffffff" stroke-width="2.8"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
