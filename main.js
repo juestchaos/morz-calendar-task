@@ -1,0 +1,2657 @@
+/*
+ * Morz Native SDK plugin: Calendar & Tasks
+ * manifest.json + main.js only; no import / require / Node / Electron.
+ * Scope of this build: local-first. Remote CalDAV/Google and FullCalendar Premium views are not bundled.
+ */
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // constants & small helpers
+  // ---------------------------------------------------------------------------
+  var DEFAULTS = {
+    defaultView: 'month',
+    weekStart: 1,
+    dayStartHour: 7,
+    dayEndHour: 24,
+    snapMinutes: 15,
+    defaultDuration: 30,
+    dateField: 'scheduled',
+    strictDate: false,
+    writeFormat: 'dayplanner',
+    hiddenStatuses: '-?',
+    showCompleted: true,
+    showLunar: true,
+    showHolidays: true,
+    holidayPack: 'cn',
+    showWeekNumbers: false,
+    density: 'normal',
+    fontMode: 'host',
+    customFontSize: 14,
+    colorMode: 'tag',
+    accentColor: 'blue',
+    blockOpacity: 26,
+    laneGap: 6,
+    scrollAfterCreate: false,
+    previewRecurring: false,
+    sourceTasks: true,
+    sourceDaily: true,
+    sourceFrontmatter: true,
+    sourceIcs: true,
+    sourceFestivals: true
+  };
+
+  var SOURCE_LABELS = {
+    task: '任务',
+    daily: '日记',
+    frontmatter: '笔记属性',
+    ics: 'ICS',
+    festival: '节日'
+  };
+
+  var DATE_EMOJI = { scheduled: '⏳', start: '🛫', due: '📅' };
+  var DATE_FIELD_LABEL = { scheduled: '计划', start: '开始', due: '截止' };
+  var WEEKDAYS_CN = ['日', '一', '二', '三', '四', '五', '六'];
+  var MONTH_WORDS = ['', '正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
+  var CN_DIGITS = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  var DAY_WORDS = ['初一','初二','初三','初四','初五','初六','初七','初八','初九','初十',
+    '十一','十二','十三','十四','十五','十六','十七','十八','十九','二十',
+    '廿一','廿二','廿三','廿四','廿五','廿六','廿七','廿八','廿九','三十'];
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function dateKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function fromKey(s) {
+    var p = String(s || '').split('-').map(Number);
+    if (p.length < 3 || !p[0] || !p[1] || !p[2]) return new Date(NaN);
+    return new Date(p[0], p[1] - 1, p[2], 12);
+  }
+  function addDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
+  function startOfWeek(d, ws) {
+    var x = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+    var diff = (x.getDay() - (ws || 1) + 7) % 7;
+    return addDays(x, -diff);
+  }
+  function minutesOf(d) { return d.getHours() * 60 + d.getMinutes(); }
+  function fmtMinutes(m) { m = Math.max(0, Math.min(1439, Math.round(m))); return pad(Math.floor(m / 60)) + ':' + pad(m % 60); }
+  function clamp(n, a, b) { return Math.max(a, Math.min(b, n)); }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function btn(label, title, onClick) {
+    var b = el('button', 'toolbar-button', label);
+    b.type = 'button';
+    if (title) b.title = title;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function safe(fn) { try { return fn(); } catch (_) { return null; } }
+
+  function fontVarValue() {
+    if (settings.fontMode === 'custom') return clamp(parseInt(settings.customFontSize, 10) || 14, 10, 24) + 'px';
+    // 宿主字号变量在不同版本里命名不同，按优先级回退，最后落到 16px。
+    return 'var(--write-font-size, var(--editor-font-size, var(--base-font-size, var(--ui-font-size, var(--font-size, 16px)))))';
+  }
+
+  function applyFont(node) {
+    if (!node || !node.style || !node.style.setProperty) return;
+    node.style.setProperty('--mc-font-size', fontVarValue());
+    if (node.style.setProperty) node.style.setProperty('font-size', 'var(--mc-font-size)');
+  }
+
+  // ---------------------------------------------------------------------------
+  // block colors: palette, auto assignment, per-block override
+  // ---------------------------------------------------------------------------
+  var PALETTE = [
+    { id: 'blue', label: '蓝', rgb: '96,165,250' },
+    { id: 'violet', label: '紫', rgb: '167,139,250' },
+    { id: 'pink', label: '粉', rgb: '244,114,182' },
+    { id: 'rose', label: '玫红', rgb: '251,113,133' },
+    { id: 'amber', label: '琥珀', rgb: '251,191,36' },
+    { id: 'emerald', label: '绿', rgb: '52,211,153' },
+    { id: 'teal', label: '青', rgb: '45,212,191' },
+    { id: 'slate', label: '灰', rgb: '148,163,184' }
+  ];
+  var PALETTE_MAP = {};
+  PALETTE.forEach(function (p) { PALETTE_MAP[p.id] = p; });
+  var SOURCE_COLOR = { task: 'blue', daily: 'emerald', frontmatter: 'violet', ics: 'amber', festival: 'slate' };
+
+  var colorOverrides = {};   // colorKey -> palette id（用户手动指定）
+  var tagColors = {};        // #标签 -> palette id（自动分配，尽量不重复）
+  var colorMenuEl = null;
+  var colorsDirty = false;
+
+  function hashStr(s) {
+    var h = 0;
+    s = String(s || '');
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return h;
+  }
+
+  function tagOf(ev) {
+    var m = /(^|\s)#([^\s#]+)/.exec(String(ev && ev.title ? ev.title : ''));
+    return m ? m[2] : null;
+  }
+
+  // 稳定身份键：源文件 + 行号。行号会随上方插入/删除行漂移，改时间也会换行内容，
+  // 所以它只作首选键，另配一个内容键兜底。
+  function colorKeyOf(ev) {
+    if (!ev) return 'x:';
+    if (ev.origin) return 'o:' + ev.origin;
+    if (ev.path) return 'p:' + ev.path + ':' + (ev.line || 0);
+    return 't:' + (ev.title || '') + '@' + (ev.date || '');
+  }
+
+  // 去掉状态、起止时间、日期标记后的核心标题：改时间不改它，因此颜色跟着任务走。
+  function coreTitleOf(ev) {
+    var t = String((ev && (ev.title || ev.raw)) || '');
+    t = t
+      .replace(/^\s*[-*+]\s*\[[^\]]?\]\s*/, '')
+      .replace(/\(\s*\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\s*\)/g, '')
+      .replace(/\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}/g, '')
+      .replace(/(⏳|🛫|📅|✅|❌)\s*\d{4}-\d{2}-\d{2}/g, '')
+      .replace(/\[[a-zA-Z]+::\s*[^\]]*\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return t;
+  }
+
+  function sigKeyOf(ev) {
+    if (!ev) return 's:';
+    return 's:' + (ev.path || 'inline') + '|' + coreTitleOf(ev).toLowerCase();
+  }
+
+  function colorKeysOf(ev) { return [colorKeyOf(ev), sigKeyOf(ev)]; }
+
+  function overrideOf(ev) {
+    var keys = colorKeysOf(ev);
+    for (var i = 0; i < keys.length; i++) {
+      var v = colorOverrides[keys[i]];
+      if (v && PALETTE_MAP[v]) {
+        // 由内容键命中时顺手补回行号键：否则改完标题，两个键会同时失效
+        if (i > 0 && !colorOverrides[keys[0]]) {
+          colorOverrides[keys[0]] = v;
+          colorsDirty = true;
+        }
+        return v;
+      }
+    }
+    return null;
+  }
+
+  var TAG_ORDER = ['violet', 'emerald', 'amber', 'pink', 'teal', 'rose', 'blue', 'slate'];
+
+  function tagColorId(tag) {
+    var t = String(tag).toLowerCase();
+    if (tagColors[t] && PALETTE_MAP[tagColors[t]]) return tagColors[t];
+    var used = {};
+    Object.keys(tagColors).forEach(function (k) { used[tagColors[k]] = true; });
+    // 按固定顺序取第一个未占用的颜色，保证不同标签之间色相拉开，而不是哈希撞色。
+    var pick = null;
+    for (var i = 0; i < TAG_ORDER.length; i++) {
+      if (!used[TAG_ORDER[i]]) { pick = TAG_ORDER[i]; break; }
+    }
+    if (!pick) pick = PALETTE[hashStr(t) % PALETTE.length].id;
+    tagColors[t] = pick;
+    colorsDirty = true;
+    return pick;
+  }
+
+  function autoColorId(ev) {
+    if (settings.colorMode === 'single') return PALETTE_MAP[settings.accentColor] ? settings.accentColor : 'blue';
+    var tag = tagOf(ev);
+    if (tag) return tagColorId(tag);
+    if (ev && ev.status === 'done') return 'slate';
+    return SOURCE_COLOR[ev && ev.source] || 'blue';
+  }
+
+  function colorIdOf(ev) {
+    var ov = overrideOf(ev);
+    if (ov) return ov;
+    return autoColorId(ev);
+  }
+
+  // 手动改色：同时写入行号键与内容键，任一方存活即可保住颜色。
+  function setOverride(ev, id) {
+    colorKeysOf(ev).forEach(function (k) { colorOverrides[k] = id; });
+  }
+
+  function clearOverride(ev) {
+    colorKeysOf(ev).forEach(function (k) { delete colorOverrides[k]; });
+  }
+
+  // 事件在文件间搬移或行号变化后，把已有颜色迁到新键上。
+  function migrateOverride(fromEv, toPath, toLine, title) {
+    var id = overrideOf(fromEv);
+    if (!id) return;
+    var probe = { path: toPath, line: toLine, title: title || (fromEv && fromEv.title) || '' };
+    colorKeysOf(probe).forEach(function (k) { colorOverrides[k] = id; });
+    void persistColors();
+  }
+
+  function blockAlpha() {
+    return clamp(parseFloat(settings.blockOpacity) || 26, 8, 60) / 100;
+  }
+
+  // 把调色板色相写到节点上的 CSS 变量，具体视觉由样式表决定。
+  function decorateColor(node, ev) {
+    if (!node || !node.style || !node.style.setProperty) return;
+    var p = PALETTE_MAP[colorIdOf(ev)] || PALETTE_MAP.blue;
+    node.style.setProperty('--mc-rgb', p.rgb);
+    node.style.setProperty('--mc-alpha', String(blockAlpha()));
+    node.setAttribute('data-color', p.id);
+  }
+
+  function isTransparent(color) {
+    return !color || color === 'transparent' || /rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(color);
+  }
+
+  function colorLuminance(text) {
+    var m = /(\d+)\D+(\d+)\D+(\d+)/.exec(String(text || ''));
+    if (!m) return 1;
+    return (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]) / 255;
+  }
+
+  // 向上找到第一个不透明背景色；块要盖住小时分割线，必须先有实底再叠色相。
+  function resolvedSurface(node) {
+    var bg = null;
+    try {
+      var cur = node;
+      while (cur && cur.nodeType === 1) {
+        var c = getComputedStyle(cur).backgroundColor;
+        if (!isTransparent(c)) { bg = c; break; }
+        cur = cur.parentElement;
+      }
+    } catch (_) { /* noop */ }
+    if (!bg) {
+      var fg = '';
+      try { fg = getComputedStyle(document.body).color; } catch (_) { /* noop */ }
+      // 文字偏亮说明是深色主题：用深底，否则白底
+      bg = colorLuminance(fg) > 0.55 ? '#1e1e20' : '#ffffff';
+    }
+    return bg;
+  }
+
+  function applySurface(host) {
+    if (!host || !host.style || !host.style.setProperty) return;
+    host.style.setProperty('--mc-surface', resolvedSurface(host));
+  }
+
+  async function loadColorState() {
+    try {
+      var s = ctxRef && ctxRef.storage;
+      if (!s) return;
+      var sc = s.scope ? s.scope('colors') : s;
+      var ov = await sc.get('overrides');
+      var tg = await sc.get('tags');
+      if (ov && typeof ov === 'object') colorOverrides = ov;
+      if (tg && typeof tg === 'object') tagColors = tg;
+    } catch (_) { /* noop */ }
+  }
+
+  function persistColors() {
+    try {
+      var s = ctxRef && ctxRef.storage;
+      if (!s) return Promise.resolve();
+      var sc = s.scope ? s.scope('colors') : s;
+      return Promise.resolve(sc.set('overrides', colorOverrides))
+        .then(function () { return sc.set('tags', tagColors); })
+        .catch(function () { /* noop */ });
+    } catch (_) { return Promise.resolve(); }
+  }
+
+  function closeColorMenu() {
+    if (colorMenuEl && colorMenuEl.remove) { try { colorMenuEl.remove(); } catch (_) { /* noop */ } }
+    colorMenuEl = null;
+  }
+
+  function openColorMenu(ev, x, y) {
+    closeColorMenu();
+    var menu = el('div', 'mc-color-menu');
+    var surf = resolvedSurface(calState.container || document.body);
+    menu.style.setProperty('--mc-surface', surf);
+    menu.style.setProperty('--mc-line', 'rgba(127,127,127,.20)');
+    menu.style.setProperty('--mc-line-strong', 'rgba(127,127,127,.34)');
+    try { menu.style.color = getComputedStyle(document.body).color; } catch (_) { /* noop */ }
+    menu.append(el('div', 'mc-color-menu-title', ev.title || '未命名'));
+    var swatches = el('div', 'mc-swatches');
+    var current = colorIdOf(ev);
+    var forced = !!overrideOf(ev);
+    PALETTE.forEach(function (p) {
+      var sw = el('button', 'mc-swatch');
+      sw.type = 'button';
+      sw.title = p.label;
+      sw.style.setProperty('--mc-rgb', p.rgb);
+      if (p.id === current) sw.classList.add(forced ? 'mc-swatch-on' : 'mc-swatch-auto');
+      sw.addEventListener('click', function (e) {
+        e.stopPropagation();
+        setOverride(ev, p.id);
+        void persistColors();
+        closeColorMenu();
+        refreshAll();
+      });
+      swatches.append(sw);
+    });
+    menu.append(swatches);
+    var reset = btn('跟随自动配色', '清除手动颜色', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      clearOverride(ev);
+      void persistColors();
+      closeColorMenu();
+      refreshAll();
+    });
+    reset.className = 'toolbar-button mc-color-reset';
+    menu.append(reset);
+    document.body.appendChild(menu);
+    var rect = menu.getBoundingClientRect ? menu.getBoundingClientRect() : { width: 200, height: 90 };
+    var left = clamp(x || 0, 8, Math.max(8, (window.innerWidth || 1024) - (rect.width || 200) - 8));
+    var top = clamp(y || 0, 8, Math.max(8, (window.innerHeight || 768) - (rect.height || 90) - 8));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    colorMenuEl = menu;
+    setTimeout(function () {
+      document.addEventListener('mousedown', function onDoc(ev2) {
+        if (colorMenuEl && colorMenuEl.contains && colorMenuEl.contains(ev2.target)) return;
+        document.removeEventListener('mousedown', onDoc);
+        closeColorMenu();
+      });
+    }, 0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // lunar & festivals: Intl Chinese calendar, no bundled lunar table
+  // ---------------------------------------------------------------------------
+  var lunarFormatter = safe(function () {
+    return new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { year: 'numeric', month: 'long', day: 'numeric' });
+  });
+
+  function lunarParts(date) {
+    if (!lunarFormatter || !date || isNaN(date.getTime())) return null;
+    var parts = lunarFormatter.formatToParts(date);
+    var month = null, day = null;
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].type === 'month') month = parts[i].value;
+      if (parts[i].type === 'day') day = parseInt(parts[i].value, 10);
+    }
+    if (!month || !day) return null;
+    return { month: month, day: day };
+  }
+
+  function lunarMonthInfo(monthText) {
+    var s = String(monthText || '');
+    var leap = s.indexOf('闰') === 0;
+    if (leap) s = s.slice(1);
+    s = s.replace('月', '');
+    var n = 0;
+    if (s === '正') n = 1;
+    else if (s === '冬') n = 11;
+    else if (s === '腊') n = 12;
+    else if (s.length === 1) n = CN_DIGITS[s] || 0;
+    else if (s.length === 2) n = (CN_DIGITS[s[0]] || 0) * 10 + (CN_DIGITS[s[1]] || 0);
+    else n = parseInt(s, 10) || 0;
+    return { n: n, leap: leap };
+  }
+
+  function dayWord(n) { return DAY_WORDS[n - 1] || String(n); }
+
+  function lunarLabel(date) {
+    var p = lunarParts(date);
+    if (!p) return '';
+    var info = lunarMonthInfo(p.month);
+    if (!info.n) return '';
+    var monthText = (info.leap ? '闰' : '') + (MONTH_WORDS[info.n] || info.n) + '月';
+    return p.day === 1 ? monthText + '初一' : dayWord(p.day);
+  }
+
+  var LUNAR_FESTIVALS_CN = {
+    '1-1': '春节', '1-15': '元宵节', '5-5': '端午节', '7-7': '七夕',
+    '8-15': '中秋节', '9-9': '重阳节', '12-8': '腊八节'
+  };
+  var SOLAR_FESTIVALS_CN = {
+    '1-1': '元旦', '3-8': '妇女节', '5-1': '劳动节', '6-1': '儿童节',
+    '10-1': '国庆节', '10-2': '国庆假期', '10-3': '国庆假期', '12-25': '圣诞节'
+  };
+  var SOLAR_FESTIVALS_HK = {
+    '1-1': '元旦', '5-1': '劳动节', '7-1': '香港回归纪念日', '10-1': '国庆节',
+    '12-22': '冬至'
+  };
+  var LUNAR_FESTIVALS_HK = { '1-1': '春节', '4-8': '佛诞', '5-5': '端午节', '8-15': '中秋节', '9-9': '重阳节' };
+  var SOLAR_FESTIVALS_TW = {
+    '1-1': '元旦', '2-28': '和平纪念日', '4-4': '儿童节', '5-1': '劳动节',
+    '10-10': '国庆日', '11-12': '孙中山诞辰'
+  };
+  var LUNAR_FESTIVALS_TW = { '1-1': '春节', '5-5': '端午节', '8-15': '中秋节', '9-9': '重阳节' };
+
+  function festivalNames(date, pack) {
+    if (!pack || pack === 'off') return [];
+    var md = (date.getMonth() + 1) + '-' + date.getDate();
+    var names = [];
+    var solar = pack === 'hk' ? SOLAR_FESTIVALS_HK : pack === 'tw' ? SOLAR_FESTIVALS_TW : SOLAR_FESTIVALS_CN;
+    var lunarMap = pack === 'hk' ? LUNAR_FESTIVALS_HK : pack === 'tw' ? LUNAR_FESTIVALS_TW : LUNAR_FESTIVALS_CN;
+    if (solar[md]) names.push(solar[md]);
+    if (pack === 'cn' && (md === '4-4' || md === '4-5' || md === '4-6')) names.push('清明节');
+    if (pack === 'hk' && (md === '4-4' || md === '4-5')) names.push('清明节');
+    var p = lunarParts(date);
+    if (p) {
+      var info = lunarMonthInfo(p.month);
+      if (!info.leap && lunarMap[info.n + '-' + p.day]) names.push(lunarMap[info.n + '-' + p.day]);
+    }
+    // de-duplicate, keep order
+    return names.filter(function (v, i) { return names.indexOf(v) === i; });
+  }
+
+  // ---------------------------------------------------------------------------
+  // task syntax parser
+  // ---------------------------------------------------------------------------
+  function parseClock(h, m, mer) {
+    h = parseInt(h, 10); m = parseInt(m || '0', 10) || 0;
+    if (mer) {
+      var upper = String(mer).toUpperCase();
+      if (upper === 'PM' && h < 12) h += 12;
+      if (upper === 'AM' && h === 12) h = 0;
+    }
+    if (h > 23 || m > 59) return null;
+    return h * 60 + m;
+  }
+
+  function normalizeDateValue(v) {
+    if (!v) return null;
+    var s = String(v).trim();
+    var m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2}))?/);
+    if (!m) return null;
+    var d = new Date(+m[1], +m[2] - 1, +m[3], 12);
+    if (isNaN(d.getTime())) return null;
+    var out = { date: dateKey(d), minutes: null };
+    if (m[4] != null) out.minutes = parseClock(m[4], m[5], null);
+    return out;
+  }
+
+  var parserSettings = DEFAULTS;
+
+  function parseLine(raw, fallbackKey, path, lineNo, fromDaily) {
+    if (!raw || !raw.trim()) return null;
+    var m = raw.match(/^(\s*)([-*+]\s+)?(?:\[([^\]])\]\s*)?(.*)$/);
+    if (!m) return null;
+    var indent = m[1].length;
+    var statusRaw = m[3];
+    var isTask = statusRaw !== undefined && statusRaw !== null;
+    var text = m[4];
+    var leading = '';
+    var tagMatch;
+    while ((tagMatch = text.match(/^(#[^\s\[]+)\s+/))) {
+      leading += tagMatch[1] + ' ';
+      text = text.slice(tagMatch[0].length);
+    }
+
+    var dates = {};
+    var chosenToken = null, chosenKind = null, chosenField = null;
+    var inlineRecValue = null;
+    function record(field, value, token, kind) {
+      dates[field] = value;
+      if (field === parserSettings.dateField) {
+        chosenToken = token; chosenKind = kind; chosenField = field;
+      }
+    }
+
+    text = text.replace(/(⏳|🛫|📅|✅|❌)\s*(\d{4}-\d{2}-\d{2})/g, function (full, emoji, d) {
+      var field = emoji === '⏳' ? 'scheduled' : emoji === '🛫' ? 'start' : emoji === '📅' ? 'due' : null;
+      if (field) record(field, d, full, 'emoji');
+      return '';
+    });
+
+    text = text.replace(/\[([^\]]+)::\s*([^\]]+)\]/g, function (full, k, v) {
+      var field = String(k).trim();
+      if (field === 'scheduled' || field === 'start' || field === 'due') record(field, String(v).trim(), full, 'inline');
+      else if (field === 'recurrence' || field.toLowerCase() === 'rrule') inlineRecValue = String(v).trim();
+      return '';
+    });
+    text = text.replace(/\((scheduled|start|due|recurrence)::\s*([^)]+)\)/g, function (full, k, v) {
+      if (k === 'recurrence') return '';
+      record(k, String(v).trim(), '[' + k + ':: ' + String(v).trim() + ']', 'inline');
+      return '';
+    });
+
+    var recurrence = '';
+    var recMatch = text.match(/🔁\s*(\S+)/);
+    if (recMatch) { recurrence = recMatch[1]; text = text.replace(recMatch[0], ''); }
+    var inlineRec = null;
+    var recInline = text.match(/\[(?:recurrence|rrule)::\s*([^\]]+)\]/i);
+    if (recInline) { inlineRec = recInline[1].trim(); text = text.replace(recInline[0], ''); }
+
+    var priority = '';
+    if (text.indexOf('⏫') >= 0) priority = 'high';
+    else if (text.indexOf('🔼') >= 0) priority = 'medium';
+    else if (text.indexOf('🔽') >= 0) priority = 'low';
+    text = text.replace(/[⏫🔼🔽]/g, '');
+    text = text.replace(/🆔\s*\S+/g, '').replace(/⛔\s*\S+/g, '').replace(/[⏱🕐]/g, '');
+
+    var startMinutes = null, endMinutes = null, timeToken = null, timeKind = 'none';
+    var r;
+    r = text.match(/^(\d{1,2}):(\d{2})\s*[-–—~]\s*(\d{1,2}):(\d{2})\s*(.*)$/);
+    if (r) {
+      startMinutes = parseClock(r[1], r[2], null);
+      endMinutes = parseClock(r[3], r[4], null);
+      timeToken = r[0].slice(0, r[0].length - r[5].length).trim();
+      timeKind = 'dayplanner-range';
+      text = r[5];
+    } else if ((r = text.match(/^(\d{1,2}):(\d{2})\s+(.*)$/))) {
+      startMinutes = parseClock(r[1], r[2], null);
+      endMinutes = startMinutes === null ? null : startMinutes + (parserSettings.defaultDuration || 30);
+      timeToken = (r[1] + ':' + r[2]);
+      timeKind = 'dayplanner-point';
+      text = r[3];
+    } else if (leading && (r = text.match(/^(\d{4})\s+(.*)$/))) {
+      var compact = r[1];
+      startMinutes = parseClock(compact.slice(0, 2), compact.slice(2), null);
+      if (startMinutes !== null) {
+        endMinutes = startMinutes + (parserSettings.defaultDuration || 30);
+        timeToken = compact; timeKind = 'studio-compact'; text = r[2];
+      }
+    }
+    if (startMinutes === null) {
+      r = text.match(/\((\d{1,2}):(\d{2})(?:\s*-\s*(\d{1,2}):(\d{2}))?(?:\s*([AaPp][Mm]))?\)/);
+      if (r) {
+        startMinutes = parseClock(r[1], r[2], r[5]);
+        if (r[3] != null) endMinutes = parseClock(r[3], r[4], r[5]);
+        else if (startMinutes !== null) endMinutes = startMinutes + (parserSettings.defaultDuration || 30);
+        timeToken = r[0]; timeKind = 'legacy'; text = text.replace(r[0], ' ');
+      }
+    }
+
+    var chosenValue = dates[parserSettings.dateField] || null;
+    var inlineChosen = null;
+    var fieldMatch = text.match(new RegExp('\\[' + parserSettings.dateField + '::\\s*([^\\]]+)\\]'));
+    if (fieldMatch) inlineChosen = normalizeDateValue(fieldMatch[1]);
+    var chosenDate = chosenValue;
+    if (!chosenDate && inlineChosen) chosenDate = inlineChosen.date;
+    var explicitAny = !!(dates.scheduled || dates.start || dates.due || inlineChosen);
+    if (!chosenDate && parserSettings.strictDate && !fromDaily && explicitAny) chosenDate = null;
+    else if (!chosenDate && fromDaily) chosenDate = fallbackKey;
+    if (chosenDate) {
+      var nd = normalizeDateValue(chosenDate);
+      chosenDate = nd ? nd.date : null;
+      if (nd && nd.minutes !== null && startMinutes === null) {
+        startMinutes = nd.minutes;
+        endMinutes = startMinutes + (parserSettings.defaultDuration || 30);
+        timeKind = 'inline';
+      }
+    }
+
+    recurrence = recurrence || inlineRec || inlineRecValue || '';
+    var title = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!title && !isTask && startMinutes === null) return null;
+
+    var status = 'todo';
+    if (statusRaw === 'x' || statusRaw === 'X') status = 'done';
+    else if (statusRaw === '-') status = 'cancelled';
+    else if (statusRaw) status = statusRaw;
+
+    var dObj = chosenDate ? fromKey(chosenDate) : null;
+    var start = null, end = null;
+    if (dObj && startMinutes !== null && !isNaN(dObj.getTime())) {
+      start = new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate(), Math.floor(startMinutes / 60), startMinutes % 60);
+      end = new Date(start.getTime() + Math.max(15, (endMinutes || startMinutes + 30) - startMinutes) * 60000);
+    }
+    var allDay = startMinutes === null;
+
+    return {
+      id: (path || 'inline') + ':' + (lineNo || 0) + ':' + Math.random().toString(36).slice(2, 8),
+      // 稳定身份：同一源文件同一行只应显示一次，无论被 task 源还是 daily 源解析。
+      origin: (path || 'inline') + ':' + (lineNo || 0),
+      source: fromDaily ? 'daily' : 'task',
+      path: path || null,
+      line: lineNo || null,
+      raw: raw,
+      indent: indent,
+      isTask: isTask,
+      status: status,
+      statusRaw: statusRaw || ' ',
+      priority: priority,
+      title: title || '未命名日程',
+      leading: leading,
+      date: chosenDate || null,
+      start: start,
+      end: end,
+      allDay: allDay,
+      timeToken: timeToken,
+      timeKind: timeKind,
+      dateToken: chosenToken,
+      dateTokenKind: chosenKind,
+      dateField: chosenField || parserSettings.dateField,
+      explicitDate: !!chosenToken || !!inlineChosen,
+      fromDaily: !!fromDaily,
+      recurrence: recurrence,
+      children: [],
+      virtual: false,
+      writable: !!path
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // recurrence expansion
+  // ---------------------------------------------------------------------------
+  function recurrenceSpec(text) {
+    var s = String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    var m;
+    if (s === 'every weekday') return { unit: 'weekday', step: 1 };
+    var days = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+    for (var i = 0; i < days.length; i++) {
+      if (s === 'every ' + days[i]) return { unit: 'weekday', step: 1, dow: i };
+    }
+    m = s.match(/^every (\d+) (day|week|month|year)s?$/);
+    if (m) return { unit: m[2], step: Math.max(1, parseInt(m[1], 10)) };
+    m = s.match(/^every (day|week|month|year)$/);
+    if (m) return { unit: m[1], step: 1 };
+    return null;
+  }
+
+  function nextOccurrence(d, spec) {
+    var x = new Date(d.getTime());
+    if (spec.unit === 'day') x.setDate(x.getDate() + spec.step);
+    else if (spec.unit === 'week') x.setDate(x.getDate() + 7 * spec.step);
+    else if (spec.unit === 'month') x.setMonth(x.getMonth() + spec.step);
+    else if (spec.unit === 'year') x.setFullYear(x.getFullYear() + spec.step);
+    else if (spec.unit === 'weekday') {
+      if (spec.dow !== undefined) {
+        var diff = (spec.dow - x.getDay() + 7) % 7 || 7;
+        x.setDate(x.getDate() + diff);
+      } else {
+        do { x.setDate(x.getDate() + 1); } while (x.getDay() === 0 || x.getDay() === 6);
+      }
+    } else return null;
+    return x;
+  }
+
+  function expandEvent(ev, rangeStart, rangeEnd) {
+    if (!ev.recurrence || ev.status === 'done' || ev.status === 'cancelled') return [ev];
+    if (!settings.previewRecurring) return [ev];
+    var spec = recurrenceSpec(ev.recurrence);
+    if (!spec || !ev.date) return [ev];
+    var out = [ev];
+    var cur = fromKey(ev.date);
+    for (var i = 0; i < 80; i++) {
+      cur = nextOccurrence(cur, spec);
+      if (!cur || cur > rangeEnd) break;
+      if (cur < rangeStart) continue;
+      var clone = Object.assign({}, ev);
+      clone.id = ev.id + '#' + dateKey(cur);
+      clone.date = dateKey(cur);
+      clone.virtual = true;
+      clone.start = ev.start ? new Date(cur.getFullYear(), cur.getMonth(), cur.getDate(), ev.start.getHours(), ev.start.getMinutes()) : null;
+      clone.end = ev.end && ev.start ? new Date(clone.start.getTime() + (ev.end.getTime() - ev.start.getTime())) : null;
+      out.push(clone);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // ICS parser (local vault files only)
+  // ---------------------------------------------------------------------------
+  function parseIcsDate(raw) {
+    var v = String(raw || '').trim();
+    if (/^\d{8}$/.test(v)) {
+      var d0 = new Date(+v.slice(0,4), +v.slice(4,6)-1, +v.slice(6,8), 12);
+      return { date: dateKey(d0), minutes: null };
+    }
+    var m = v.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(?:\d{2})?Z?$/);
+    if (!m) return null;
+    return { date: (+m[1]) + '-' + pad(+m[2]) + '-' + pad(+m[3]), minutes: (+m[4]) * 60 + (+m[5]) };
+  }
+
+  function parseIcsText(text, path) {
+    var unfolded = String(text || '').replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '');
+    var blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
+    var out = [];
+    for (var i = 0; i < blocks.length; i++) {
+      var body = blocks[i].split(/END:VEVENT/i)[0];
+      var lines = body.split(/\r?\n/);
+      var props = {};
+      for (var j = 0; j < lines.length; j++) {
+        var p = lines[j].match(/^([^:]+):(.*)$/);
+        if (!p) continue;
+        var name = p[1].split(';')[0].toUpperCase();
+        props[name] = p[2];
+      }
+      var st = parseIcsDate(props.DTSTART);
+      if (!st) continue;
+      var en = props.DTEND ? parseIcsDate(props.DTEND) : null;
+      var dObj = fromKey(st.date);
+      var start = st.minutes === null ? null : new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate(), Math.floor(st.minutes/60), st.minutes%60);
+      var end = null;
+      if (en) {
+        var eObj = fromKey(en.date);
+        end = en.minutes === null ? new Date(eObj.getTime() + 86400000) : new Date(eObj.getFullYear(), eObj.getMonth(), eObj.getDate(), Math.floor(en.minutes/60), en.minutes%60);
+      } else if (start) end = new Date(start.getTime() + 30 * 60000);
+      var title = String(props.SUMMARY || '').replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim() || '未命名日程';
+      out.push({
+        id: path + ':ics:' + i,
+        source: 'ics', path: path, line: null, raw: '', title: title,
+        date: st.date, start: start, end: end, allDay: st.minutes === null,
+        status: 'todo', priority: '', children: [], virtual: false, writable: false,
+        recurrence: '', leading: '', indent: 0, dateField: '', explicitDate: true
+      });
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // runtime state
+  // ---------------------------------------------------------------------------
+  var ctxRef = null;
+  var settings = Object.assign({}, DEFAULTS);
+  var store = {
+    version: 0,
+    base: [], backlog: [], daily: new Map(), dailyLoaded: new Set(), festivals: new Map(),
+    byDay: new Map(), all: []
+  };
+  var calState = { view: 'month', anchor: new Date(), hiddenSources: {}, container: null, toolbar: null, scrollToToday: false };
+  var panelState = { date: new Date(), el: null };
+  var calendarApi = null, panelApi = null, statusHandle = null;
+  var cleanups = [];
+
+  // 拖拽/缩放结束后浏览器仍会按 mousedown→mouseup 的共同祖先补发一次 click，
+  // 那个 click 会命中块本身，导致“改完时间顺手打开了笔记”。用时间窗吃掉这次点击。
+  var clickGuardUntil = 0;
+  function guardClicks(ms) { clickGuardUntil = Date.now() + (ms || 400); }
+  function clicksGuarded() { return Date.now() < clickGuardUntil; }
+
+  // 吃掉紧接着的一次 click（捕获阶段），用于鼠标已离开手柄、click 落到别处的场景。
+  var swallowHandler = null;
+  function swallowNextClick() {
+    guardClicks(400);
+    if (swallowHandler) return;
+    swallowHandler = function (e) {
+      try { if (e.stopPropagation) e.stopPropagation(); } catch (_) { /* noop */ }
+      stopSwallow();
+    };
+    try { document.addEventListener('click', swallowHandler, true); } catch (_) { /* noop */ }
+    setTimeout(stopSwallow, 500);
+  }
+  function stopSwallow() {
+    if (!swallowHandler) return;
+    try { document.removeEventListener('click', swallowHandler, true); } catch (_) { /* noop */ }
+    swallowHandler = null;
+  }
+
+  // 本地先行补丁：宿主索引落后于文件写入 1–3s，若直接重绘会把块弹回旧尺寸再跳回来。
+  // 这里记住“本插件刚写入的最终行”，重建时用它覆盖索引里的旧值，读到一致后自动丢弃。
+  var pendingPatches = new Map();
+
+  function patchKeyOf(ev) {
+    if (!ev) return '';
+    return ev.origin || ((ev.path || 'inline') + ':' + (ev.line || 0));
+  }
+
+  function rememberPatch(ev, newRaw, start, end, token, date) {
+    var key = patchKeyOf(ev);
+    if (!key) return;
+    // onEv 记住“我们自己改过的那只对象”：它本来就是新值，不能据此判定磁盘已同步
+    pendingPatches.set(key, {
+      raw: newRaw, start: start || null, end: end || null,
+      token: token || null, date: date || null, at: Date.now(), onEv: ev
+    });
+  }
+
+  function applyPendingPatches(list) {
+    if (!pendingPatches.size) return;
+    var now = Date.now();
+    pendingPatches.forEach(function (p, key) {
+      if (now - p.at > 12000) pendingPatches.delete(key);
+    });
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      var key = patchKeyOf(ev);
+      var p = pendingPatches.get(key);
+      if (!p) continue;
+      if (ev === p.onEv) continue;
+      if (ev.raw === p.raw) { pendingPatches.delete(key); continue; }
+      ev.raw = p.raw;
+      if (p.start) ev.start = p.start;
+      if (p.end) ev.end = p.end;
+      if (p.token) ev.timeToken = p.token;
+      if (p.date) ev.date = p.date;
+      ev.allDay = !ev.start;
+    }
+  }
+
+  // 某天某分钟对应的绝对时间（12:00 锚点用于取年月日，避免夏令时抖动）
+  function dateAt(dayKey, minutes) {
+    var base = fromKey(dayKey);
+    if (isNaN(base.getTime())) return null;
+    var m = clamp(Math.round(minutes || 0), 0, 24 * 60);
+    return new Date(base.getFullYear(), base.getMonth(), base.getDate(), Math.floor(m / 60), m % 60, 0, 0);
+  }
+
+  function report(err) {
+    try {
+      var msg = err && err.message ? err.message : String(err);
+      ctxRef && ctxRef.ui && ctxRef.ui.notice('日历与任务插件出错：' + msg, { kind: 'error' });
+    } catch (_) { /* noop */ }
+  }
+
+  function addCleanup(fn) { if (fn) cleanups.push(fn); }
+
+  // ---------------------------------------------------------------------------
+  // data loading
+  // ---------------------------------------------------------------------------
+  async function loadMetaTasks(seen) {
+    var out = [];
+    if (!ctxRef.meta || !ctxRef.meta.tasks) return out;
+    var tasks = await ctxRef.meta.tasks({});
+    for (var i = 0; i < (tasks || []).length; i++) {
+      var t = tasks[i];
+      var path = t.path || (t.file && t.file.path) || null;
+      var line = t.line || t.lineNumber || null;
+      var raw = t.text || t.title || '';
+      var ev = parseLine(raw, null, path, line, false);
+      if (!ev) continue;
+      var key = path + ':' + line;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (ev.date) out.push(ev); else store.backlog.push(ev);
+    }
+    return out;
+  }
+
+  async function loadFrontmatterTasks(seen) {
+    var out = [];
+    if (!ctxRef.meta || !ctxRef.meta.pages) return out;
+    var pages = await ctxRef.meta.pages({});
+    for (var i = 0; i < (pages || []).length; i++) {
+      var p = pages[i];
+      var fm = p.frontmatter || {};
+      var rawDate = fm.due || fm.scheduled || fm.start || null;
+      if (!rawDate) continue;
+      var nd = normalizeDateValue(rawDate);
+      if (!nd) continue;
+      var d = fromKey(nd.date);
+      var minute = nd.minutes;
+      var start = minute === null ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(minute/60), minute%60);
+      out.push({
+        id: (p.path || 'fm') + ':frontmatter',
+        source: 'frontmatter', path: p.path || null, line: 1, raw: '', title: p.heading || p.basename || '未命名任务',
+        date: nd.date, start: start, end: start ? new Date(start.getTime() + (settings.defaultDuration || 30) * 60000) : null,
+        allDay: start === null, status: fm.status === 'x' ? 'done' : 'todo', statusRaw: fm.status || ' ',
+        priority: '', children: [], virtual: false, writable: !!p.path,
+        recurrence: fm.recurrence || '', leading: '', indent: 0, dateField: 'due', explicitDate: true
+      });
+    }
+    return out;
+  }
+
+  async function loadIcsEvents() {
+    var out = [];
+    if (!ctxRef.vault || !ctxRef.vault.attachments) return out;
+    var files = await ctxRef.vault.attachments();
+    for (var i = 0; i < (files || []).length; i++) {
+      var f = files[i];
+      var ext = String((f.ext || f.path || '').split('.').pop() || '').toLowerCase();
+      if (ext !== 'ics') continue;
+      try {
+        var text = await ctxRef.vault.read(f.path);
+        out.push.apply(out, parseIcsText(text, f.path));
+      } catch (e) { report(e); }
+    }
+    return out;
+  }
+
+  async function ensureRange(startDate, endDate) {
+    if (!startDate || !endDate || isNaN(startDate.getTime()) || isNaN(endDate.getTime())) return;
+    var d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate(), 12);
+    var end = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 12);
+    var guard = 0;
+    while (d <= end && guard++ < 120) {
+      var k = dateKey(d);
+      if (!store.dailyLoaded.has(k)) {
+        var events = [];
+        var path = null;
+        try {
+          if (settings.sourceDaily && ctxRef.daily && ctxRef.daily.path) {
+            path = await ctxRef.daily.path(d);
+            if (path && ctxRef.vault.exists && await ctxRef.vault.exists(path)) {
+              var text = await ctxRef.vault.read(path);
+              events = parseDailyText(text, path, k);
+            }
+          }
+        } catch (e) { /* daily note may not exist */ }
+        store.daily.set(k, events);
+        store.dailyLoaded.add(k);
+      }
+      if (!store.festivals.has(k)) {
+        if (!settings.showHolidays || !settings.sourceFestivals) store.festivals.set(k, []);
+        else {
+          var names = festivalNames(d, settings.holidayPack);
+          if (names.length) {
+            store.festivals.set(k, [{
+              id: 'festival:' + k,
+              source: 'festival', path: null, line: null, raw: '', title: names.join(' · '),
+              date: k, start: null, end: null, allDay: true, status: 'todo', priority: '',
+              children: [], virtual: false, writable: false, recurrence: '', leading: '',
+              indent: 0, dateField: '', explicitDate: true
+            }]);
+          } else store.festivals.set(k, []);
+        }
+      }
+      d = addDays(d, 1);
+    }
+  }
+
+  function parseDailyText(text, path, dayKey) {
+    var lines = String(text || '').split('\n');
+    var out = [];
+    var last = null, lastIndent = -1;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (!line.trim()) continue;
+      var indent = (line.match(/^\s*/) || [''])[0].length;
+      var ev = parseLine(line, dayKey, path, i + 1, true);
+      if (!ev) continue;
+      // 任务行统一由 task 数据源提供；日记源只保留纯时间块。
+      // 这样创建后同一行不会同时出现「任务」和「日记」两个事件。
+      if (ev.isTask && settings.sourceTasks) {
+        last = ev;
+        lastIndent = indent;
+        continue;
+      }
+      // Nested lines stay inside the parent block (timed children keep their text but
+      // are not duplicated as independent calendar entries).
+      if (indent > lastIndent && last) {
+        last.children.push(line.trim());
+        continue;
+      }
+      // Headings and plain prose are not calendar events unless they carry a time.
+      if (!ev.isTask && ev.start === null) continue;
+      out.push(ev);
+      last = ev;
+      lastIndent = indent;
+    }
+    return out;
+  }
+
+  function invalidateDaily() {
+    store.daily.clear();
+    store.dailyLoaded.clear();
+    store.festivals.clear();
+  }
+
+  function recalcIndex(rangeStart, rangeEnd) {
+    var all = [];
+    var seenId = new Set();
+    function push(list) {
+      for (var i = 0; i < list.length; i++) {
+        var ev = list[i];
+        if (!ev) continue;
+        // 按源文件行去重；store.base 先入列，因此 task 源优先于 daily 源。
+        var identity = ev.origin || ev.id;
+        if (seenId.has(identity)) continue;
+        seenId.add(identity);
+        if (ev.id) seenId.add(ev.id);
+        all.push(ev);
+      }
+    }
+    push(store.base);
+    store.daily.forEach(function (list) { push(list); });
+    store.festivals.forEach(function (list) { push(list); });
+
+    // 索引可能还没跟上刚落盘的行，先用本地补丁覆盖，避免界面弹回旧时间
+    applyPendingPatches(all);
+
+    var byDay = new Map();
+    for (var i = 0; i < all.length; i++) {
+      var ev = all[i];
+      if (!ev.date) continue;
+      var instances = expandEvent(ev, rangeStart || fromKey('1970-01-01'), rangeEnd || addDays(new Date(), 3650));
+      for (var j = 0; j < instances.length; j++) {
+        var e = instances[j];
+        if (!byDay.has(e.date)) byDay.set(e.date, []);
+        byDay.get(e.date).push(e);
+      }
+    }
+    byDay.forEach(function (list) {
+      list.sort(function (a, b) {
+        if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+        if (!a.allDay && !b.allDay && a.start && b.start) return a.start.getTime() - b.start.getTime();
+        return String(a.title).localeCompare(String(b.title), 'zh-CN');
+      });
+    });
+    store.all = all;
+    store.byDay = byDay;
+  }
+
+  async function rebuild() {
+    if (!ctxRef) return;
+    var v = ++store.version;
+    var seen = new Set();
+    store.base = [];
+    store.backlog = [];
+    try {
+      if (settings.sourceTasks) store.base.push.apply(store.base, await loadMetaTasks(seen));
+      if (settings.sourceFrontmatter) store.base.push.apply(store.base, await loadFrontmatterTasks(seen));
+      if (settings.sourceIcs) store.base.push.apply(store.base, await loadIcsEvents());
+    } catch (e) { report(e); }
+    if (v !== store.version) return;
+    invalidateDaily();
+    recalcIndex();
+    refreshAll();
+  }
+
+  function refreshAll() {
+    applyFont(calState.container);
+    applyFont(calState.toolbar);
+    applyFont(panelState.el);
+    if (colorsDirty) { colorsDirty = false; void persistColors(); }
+    if (calendarApi && calendarApi.refresh) void calendarApi.refresh();
+    if (panelApi && panelApi.refresh) panelApi.refresh();
+    if (statusHandle && statusHandle.refresh) statusHandle.refresh();
+  }
+
+  // ---------------------------------------------------------------------------
+  // write-back helpers
+  // ---------------------------------------------------------------------------
+  function findEvent(id) {
+    for (var i = 0; i < store.all.length; i++) if (store.all[i].id === id) return store.all[i];
+    for (var j = 0; j < store.backlog.length; j++) if (store.backlog[j].id === id) return store.backlog[j];
+    return null;
+  }
+
+  function tokenForNewTime(oldToken, kind, minutes, duration) {
+    var end = minutes + duration;
+    if (kind === 'legacy') return '(' + fmtMinutes(minutes) + '-' + fmtMinutes(end) + ')';
+    if (kind === 'dayplanner-point' || kind === 'studio-compact') return fmtMinutes(minutes) + ' - ' + fmtMinutes(end);
+    return fmtMinutes(minutes) + ' - ' + fmtMinutes(end);
+  }
+
+  function patchRaw(ev, changes) {
+    var out = String(ev.raw || '');
+    if (changes.minutes !== null && changes.minutes !== undefined) {
+      var duration = (changes.endMinutes !== null && changes.endMinutes !== undefined)
+        ? Math.max(5, Math.round(changes.endMinutes - changes.minutes))
+        : ((ev.end && ev.start ? Math.round((ev.end.getTime() - ev.start.getTime()) / 60000) : settings.defaultDuration) || settings.defaultDuration);
+      var token = tokenForNewTime(ev.timeToken, ev.timeKind, changes.minutes, duration);
+      if (ev.timeToken && out.indexOf(ev.timeToken) >= 0) out = out.replace(ev.timeToken, token);
+      else {
+        var insertAt = out.search(/(?<=\])\s/);
+        if (insertAt < 0) insertAt = out.search(/[-*+]\s+/);
+        insertAt = insertAt < 0 ? 0 : insertAt;
+        out = out.slice(0, insertAt) + token + ' ' + out.slice(insertAt);
+      }
+    }
+    if (changes.date) {
+      var marker = DATE_EMOJI[settings.dateField] || DATE_EMOJI.scheduled;
+      if (ev.dateToken && out.indexOf(ev.dateToken) >= 0) {
+        var replacement = ev.dateTokenKind === 'inline'
+          ? '[' + settings.dateField + ':: ' + changes.date + ']'
+          : marker + ' ' + changes.date;
+        out = out.replace(ev.dateToken, replacement);
+      } else if (!ev.fromDaily) {
+        out = out.replace(new RegExp(/(⏳|🛫|📅)\s*\d{4}-\d{2}-\d{2}/g), '').trim() + ' ' + marker + ' ' + changes.date;
+      }
+    }
+    if (changes.status) {
+      var sm = out.match(/^(\s*(?:[-*+]\s+)?\[)([^\]])(]\s*)/);
+      if (sm) out = out.replace(sm[0], sm[1] + changes.status + sm[3]);
+    }
+    return out;
+  }
+
+  async function writeLines(path, lines) {
+    if (!path) return;
+    var text = Array.isArray(lines) ? lines.join('\n') : String(lines);
+    if (ctxRef.active && ctxRef.active.path && ctxRef.active.path() === path && ctxRef.active.setText) ctxRef.active.setText(text);
+    else if (ctxRef.vault && ctxRef.vault.write) await ctxRef.vault.write(path, text);
+  }
+
+  async function applyLinePatch(ev, newLine, moveToDate) {
+    if (!ev || !ev.path || ev.line == null) return null;
+    var result = null;
+    if (moveToDate && moveToDate !== ev.date && ev.fromDaily && !ev.explicitDate) {
+      var oldText = await ctxRef.vault.read(ev.path);
+      var lines = oldText.split('\n');
+      lines.splice(ev.line - 1, 1);
+      await writeLines(ev.path, lines);
+      result = await appendToDaily(moveToDate, newLine);
+    } else {
+      var isActive = !!(ctxRef.active && ctxRef.active.path && ctxRef.active.path() === ev.path);
+      var text = isActive && ctxRef.active.text ? ctxRef.active.text() : await ctxRef.vault.read(ev.path);
+      var arr = text.split('\n');
+      var idx = clamp(ev.line - 1, 0, arr.length - 1);
+      if (isActive && ctxRef.active.replaceRange) {
+        var before = arr.slice(0, idx).join('\n');
+        var from = before.length + (idx > 0 ? 1 : 0);
+        ctxRef.active.replaceRange(from, from + arr[idx].length, newLine);
+      } else {
+        arr[idx] = newLine;
+        await writeLines(ev.path, arr);
+      }
+      result = { path: ev.path, line: ev.line };
+    }
+    invalidateDaily();
+    await rebuild();
+    return result;
+  }
+
+  async function appendToDaily(dayKey, line) {
+    var d = fromKey(dayKey);
+    if (!ctxRef.daily || !ctxRef.daily.path) return null;
+    var path = await ctxRef.daily.path(d);
+    var exists = ctxRef.vault.exists ? await ctxRef.vault.exists(path) : true;
+    if (!exists) await ctxRef.vault.create(path, '# ' + dayKey + '\n');
+    var text = await ctxRef.vault.read(path);
+    var body = String(text || '').replace(/\s*$/, '');
+    var next = body + '\n' + line + '\n';
+    await writeLines(path, next);
+    return { path: path, line: Math.max(1, next.split('\n').length - 1) };
+  }
+
+  async function createTask(dayKey, minutes, title, endMinutes) {
+    if (!title || !title.trim()) return;
+    var status = ' ';
+    var hasStart = minutes !== null && minutes !== undefined;
+    var hasEnd = hasStart && endMinutes !== null && endMinutes !== undefined;
+    var end = hasStart ? (hasEnd ? Math.max(minutes + 15, endMinutes) : minutes + (settings.defaultDuration || 30)) : null;
+    var line;
+    // 显式圈选/填写的起止时间统一用 Day Planner range 写回：这是唯一能无损保留 end
+    // 且被现有解析器识别的语法，甘特图因此可直接取到开始与结束时间。
+    if (hasEnd) {
+      line = '- [' + status + '] ' + fmtMinutes(minutes) + ' - ' + fmtMinutes(end) + ' ' + title.trim();
+    } else if (settings.writeFormat === 'legacy' && end !== null) {
+      line = '- [' + status + '] ' + title.trim() + ' (' + fmtMinutes(minutes) + '-' + fmtMinutes(end) + ')';
+    } else if (settings.writeFormat === 'studio' && end !== null) {
+      line = '- [' + status + '] ' + fmtMinutes(minutes) + ' ' + title.trim();
+    } else {
+      line = '- [' + status + '] ' + (end !== null ? fmtMinutes(minutes) + ' - ' + fmtMinutes(end) + ' ' : '') + title.trim();
+    }
+    var marker = DATE_EMOJI[settings.dateField] || DATE_EMOJI.scheduled;
+    line += ' ' + marker + ' ' + dayKey;
+    await appendToDaily(dayKey, line);
+    calState.pendingFocus = { key: dayKey, title: title.trim() };
+    await rebuild();
+  }
+
+  async function reschedule(id, dayKey, minutes) {
+    var ev = findEvent(id);
+    if (!ev || !ev.writable || !ev.raw) return;
+    var changes = { date: dayKey, minutes: minutes === undefined ? null : minutes };
+    var newLine = patchRaw(ev, changes);
+    if (!newLine || newLine === ev.raw) return;
+
+    var old = { date: ev.date, start: ev.start, end: ev.end, raw: ev.raw, token: ev.timeToken, allDay: ev.allDay };
+    var span = (ev.start && ev.end) ? Math.max(5, Math.round((ev.end.getTime() - ev.start.getTime()) / 60000)) : (settings.defaultDuration || 30);
+    var start = (minutes === undefined || minutes === null)
+      ? (ev.start ? dateAt(dayKey, minutesOf(ev.start)) : null)
+      : dateAt(dayKey, minutes);
+    var end = start ? new Date(start.getTime() + Math.min(span, 24 * 60 - minutesOf(start)) * 60000) : null;
+
+    // 本地先落地：拖到别的日期/时段立即生效
+    ev.date = dayKey;
+    ev.raw = newLine;
+    if (start) {
+      ev.start = start;
+      ev.end = end;
+      ev.allDay = false;
+      ev.timeToken = tokenForNewTime(ev.timeToken, ev.timeKind, minutesOf(start), Math.round((end - start) / 60000));
+    }
+    rememberPatch(ev, newLine, start, end, ev.timeToken, dayKey);
+    recalcIndex();
+    refreshAll();
+
+    try {
+      var res = await applyLinePatch(ev, newLine, dayKey);
+      if (res) {
+        // 事件被搬到别的日记文件后 origin 变了，把已设颜色迁过去
+        if (res.path !== ev.path || res.line !== ev.line) {
+          migrateOverride({ path: ev.path, line: ev.line, title: ev.title }, res.path, res.line, ev.title);
+          ev.origin = res.path + ':' + res.line;
+          ev.path = res.path;
+          ev.line = res.line;
+          rememberPatch(ev, newLine, start, end, ev.timeToken, dayKey);
+        }
+      }
+    } catch (err) {
+      ev.date = old.date; ev.start = old.start; ev.end = old.end; ev.raw = old.raw;
+      ev.timeToken = old.token; ev.allDay = old.allDay;
+      pendingPatches.delete(patchKeyOf(ev));
+      report(err);
+      recalcIndex();
+      refreshAll();
+    }
+  }
+
+  async function toggleTask(id) {
+    var ev = findEvent(id);
+    if (!ev || !ev.writable || !ev.raw) return;
+    var next = ev.status === 'done' ? ' ' : 'x';
+    var newLine = patchRaw(ev, { status: next });
+    if (!newLine || newLine === ev.raw) return;
+    var old = { raw: ev.raw, status: ev.status, statusRaw: ev.statusRaw };
+    // 勾选同样本地先落地，不必等索引刷新
+    ev.raw = newLine;
+    ev.status = next === 'x' ? 'done' : 'todo';
+    ev.statusRaw = next;
+    rememberPatch(ev, newLine, ev.start, ev.end, ev.timeToken, ev.date);
+    refreshAll();
+    try {
+      await applyLinePatch(ev, newLine, null);
+    } catch (err) {
+      ev.raw = old.raw; ev.status = old.status; ev.statusRaw = old.statusRaw;
+      pendingPatches.delete(patchKeyOf(ev));
+      report(err);
+      refreshAll();
+    }
+  }
+
+  async function saveNested(id, childLines) {
+    var ev = findEvent(id);
+    if (!ev || !ev.path || ev.line == null) return;
+    var text = await ctxRef.vault.read(ev.path);
+    var lines = text.split('\n');
+    var start = ev.line;
+    var count = ev.children ? ev.children.length : 0;
+    var indent = '  ';
+    var replacement = [ev.raw];
+    for (var i = 0; i < childLines.length; i++) {
+      var c = String(childLines[i]).trim();
+      if (c) replacement.push(indent + c);
+    }
+    lines.splice(start - 1, 1 + count, replacement.join('\n').split('\n'));
+    await writeLines(ev.path, lines);
+    invalidateDaily();
+    await rebuild();
+  }
+
+  async function openEvent(ev) {
+    if (!ev || !ev.path || !ctxRef.openFile) return;
+    await ctxRef.openFile(ev.path, { newTab: true });
+    setTimeout(function () {
+      try {
+        if (!ctxRef.active || !ctxRef.active.scrollTo || !ev.line) return;
+        var text = ctxRef.active.text ? ctxRef.active.text() : '';
+        var lines = text.split('\n');
+        var pos = 0;
+        for (var i = 0; i < ev.line - 1 && i < lines.length; i++) pos += lines[i].length + 1;
+        ctxRef.active.scrollTo(pos);
+      } catch (_) { /* noop */ }
+    }, 80);
+  }
+
+  // ---------------------------------------------------------------------------
+  // shared rendering helpers
+  // ---------------------------------------------------------------------------
+  function visibleEvents(dayKey) {
+    var list = (store.byDay.get(dayKey) || []).slice();
+    var hidden = String(settings.hiddenStatuses || '').split(/[,，\s]+/).filter(Boolean);
+    var hiddenSources = settings.hiddenSources || {};
+    return list.filter(function (ev) {
+      if (hiddenSources[ev.source]) return false;
+      if (!settings.showCompleted && ev.status === 'done') return false;
+      if (hidden.indexOf(ev.statusRaw) >= 0) return false;
+      return true;
+    });
+  }
+
+  function makeEventNode(ev, compact, showRange) {
+    var node = el('div', 'mc-event mc-src-' + ev.source + (ev.virtual ? ' mc-virtual' : '') + (ev.status === 'done' ? ' mc-done' : ''));
+    decorateColor(node, ev);
+    // 小尺寸场景不给来源文字标签（占宽），任务用勾选框、其他来源用色点。
+    if (ev.source === 'task' || ev.source === 'daily') {
+      var box = el('span', 'mc-event-check', ev.status === 'done' ? '✓' : '');
+      box.title = '切换完成状态';
+      box.addEventListener('click', function (e) { e.stopPropagation(); void toggleTask(ev.id); });
+      node.append(box);
+    } else {
+      node.append(el('span', 'mc-event-dot'));
+    }
+    node.append(el('span', 'mc-event-title', ev.title));
+    if (ev.start) {
+      var timeText = showRange && ev.end
+        ? fmtMinutes(minutesOf(ev.start)) + '–' + fmtMinutes(minutesOf(ev.end))
+        : fmtMinutes(minutesOf(ev.start));
+      node.append(el('span', 'mc-event-time', timeText));
+    }
+    node.title = ev.title + (ev.path ? '\n' + ev.path + (ev.line ? ':' + ev.line : '') : '') + '\n单击打开源文件编辑 · 右键改颜色';
+    node.setAttribute('data-event-id', ev.id);
+    if (ev.writable && !ev.virtual) {
+      node.draggable = true;
+      node.addEventListener('dragstart', function (e) {
+        e.dataTransfer.setData('text/plain', ev.id);
+        e.dataTransfer.effectAllowed = 'move';
+        // 拖块会在松手后残留一次 click，先挡住以免打开笔记
+        guardClicks(300);
+      });
+    }
+    node.addEventListener('click', function (e) { e.stopPropagation(); if (clicksGuarded()) return; void openEvent(ev); });
+    if (!compact) node.addEventListener('dblclick', function (e) { e.stopPropagation(); if (clicksGuarded()) return; void toggleTask(ev.id); });
+    node.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      openColorMenu(ev, e.clientX, e.clientY);
+    });
+    return node;
+  }
+
+  // 拖拽块的上下边界调整起止时间：只重写该行的时间 token，任务语法其余部分原样保留。
+  function attachBlockResize(node, ev, geo) {
+    if (!node || !ev || !ev.writable || ev.virtual || !ev.start || !ev.raw) return;
+    if (ev.path == null || ev.line == null) return;
+    var pxPerMin = (geo && geo.pxPerMin) || (46 / 60);
+    var snap = clamp(parseInt(settings.snapMinutes, 10) || 15, 5, 60);
+    var os = minutesOf(ev.start);
+    var oe = ev.end && ev.end > ev.start ? minutesOf(ev.end) : os + (settings.defaultDuration || 30);
+    var lo = (geo && geo.startHour) === undefined ? (clamp(settings.dayStartHour || 7, 0, 22) * 60) : geo.startHour * 60;
+    var hi = (geo && geo.endHour) === undefined ? (clamp(settings.dayEndHour || 22, 8, 24) * 60) : geo.endHour * 60;
+    var timeEl = node.querySelector('.mc-block-time');
+    var tipEl = null;
+
+    function showValue(ns, ne) {
+      var text = fmtMinutes(ns) + '–' + fmtMinutes(ne);
+      // 矮块的时间行被折叠，改用它自己的浮标显示，避免拖完看不到结果
+      if (timeEl && !node.classList.contains('mc-block-tiny')) { timeEl.textContent = text; return; }
+      if (!tipEl) { tipEl = el('div', 'mc-resize-tip'); node.append(tipEl); }
+      tipEl.textContent = text;
+    }
+
+    function bind(edge) {
+      var h = el('div', 'mc-block-resize mc-resize-' + edge);
+      h.title = edge === 'top' ? '拖动调整开始时间' : '拖动调整结束时间';
+      h.draggable = false;
+      node.append(h);
+      var st = null;
+
+      function onMove(e) {
+        if (!st) return;
+        if (Math.abs(e.clientY - st.y0) > 3) st.moved = true;
+        var delta = Math.round((e.clientY - st.y0) / pxPerMin / snap) * snap;
+        var ns = st.s, ne = st.e;
+        if (edge === 'top') ns = clamp(st.s + delta, lo, st.e - snap);
+        else ne = clamp(st.e + delta, st.s + snap, hi);
+        st.ns = ns; st.ne = ne;
+        node.style.top = ((ns - lo) * pxPerMin) + 'px';
+        node.style.height = Math.max(16, (ne - ns) * pxPerMin - 3) + 'px';
+        showValue(ns, ne);
+        if (e.cancelable) e.preventDefault();
+      }
+
+      function onUp() {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        if (!st) return;
+        var s = st;
+        st = null;
+        node.classList.remove('mc-resizing');
+        if (tipEl && tipEl.remove) { tipEl.remove(); tipEl = null; }
+        // 手柄上按过就吃掉随后的 click：无论有没有拖动，都不该被当成“打开笔记”
+        swallowNextClick();
+        if (s.ns === undefined) return;
+        if (s.ns === s.s && s.ne === s.e) return;
+        void commitBlockRange(ev, s.ns, s.ne);
+      }
+
+      h.addEventListener('mousedown', function (e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        st = { y0: e.clientY, s: os, e: oe };
+        node.classList.add('mc-resizing');
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+      // 手柄上的点击/双击不应触发“打开源文件”和“切换完成”
+      h.addEventListener('click', function (e) { e.stopPropagation(); });
+      h.addEventListener('dblclick', function (e) { e.stopPropagation(); e.preventDefault(); });
+    }
+
+    bind('top');
+    bind('bottom');
+  }
+
+  async function commitBlockRange(ev, startMin, endMin) {
+    if (!ev || !ev.writable || !ev.raw) return;
+    var s = clamp(Math.round(startMin), 0, 24 * 60 - 15);
+    var e2 = clamp(Math.round(endMin), s + 5, 24 * 60);
+    var newLine = patchRaw(ev, { minutes: s, endMinutes: e2 });
+    if (!newLine || newLine === ev.raw) return;
+
+    var old = { raw: ev.raw, start: ev.start, end: ev.end, token: ev.timeToken, allDay: ev.allDay };
+    var token = tokenForNewTime(ev.timeToken, ev.timeKind, s, e2 - s);
+    var start = dateAt(ev.date, s);
+    var end = dateAt(ev.date, e2);
+
+    // 1) 先在内存落地并重绘：松手即刻看到新起止，不等磁盘与索引
+    ev.raw = newLine;
+    if (start) ev.start = start;
+    if (end) ev.end = end;
+    ev.timeToken = token;
+    ev.allDay = false;
+    rememberPatch(ev, newLine, start, end, token);
+    refreshAll();
+
+    // 2) 再落盘；失败时回滚内存，界面与文件保持一致
+    try {
+      await applyLinePatch(ev, newLine, null);
+    } catch (err) {
+      ev.raw = old.raw; ev.start = old.start; ev.end = old.end; ev.token = old.token; ev.timeToken = old.token; ev.allDay = old.allDay;
+      pendingPatches.delete(patchKeyOf(ev));
+      report(err);
+      refreshAll();
+    }
+  }
+
+  // 时间网格/时间轴里的块：一块到底，内部不再透出小时分割线。
+  function makeBlockNode(ev, geo) {
+    var geoInfo = geo || {};
+    var h = geoInfo.height || 0;
+    // 高度不足时切换为紧凑布局，避免标题被裁掉一半
+    var sizeClass = h < 34 ? ' mc-block-tiny' : (h < 62 ? ' mc-block-compact' : '');
+    // 分栏较多时列宽很窄，收紧内边距与字号，尽量多露字
+    if ((geoInfo.lanes || 1) >= 3) sizeClass += ' mc-block-narrow';
+    var node = el('div', 'mc-block' + sizeClass + (ev.status === 'done' ? ' mc-done' : '') + (ev.virtual ? ' mc-virtual' : ''));
+    decorateColor(node, ev);
+    node.setAttribute('data-event-id', ev.id);
+    node.style.top = (geoInfo.top || 0) + 'px';
+    if (geoInfo.height) node.style.height = geoInfo.height + 'px';
+    if (geoInfo.left !== undefined) node.style.left = geoInfo.left;
+    if (geoInfo.right !== undefined) node.style.right = geoInfo.right;
+    if (geoInfo.width !== undefined) { node.style.width = geoInfo.width; node.style.right = 'auto'; }
+    if (geoInfo.zIndex) node.style.zIndex = String(geoInfo.zIndex);
+
+    var head = el('div', 'mc-block-head');
+    var isTask = ev.source === 'task' || ev.source === 'daily';
+    if (isTask) {
+      var box = el('span', 'mc-block-check', ev.status === 'done' ? '✓' : '');
+      box.title = '切换完成状态';
+      box.addEventListener('click', function (e) {
+        e.stopPropagation();
+        void toggleTask(ev.id);
+      });
+      head.append(box);
+    }
+    head.append(el('span', 'mc-block-title', ev.title));
+    node.append(head);
+    var timeText = ev.start
+      ? (ev.end ? fmtMinutes(minutesOf(ev.start)) + '–' + fmtMinutes(minutesOf(ev.end)) : fmtMinutes(minutesOf(ev.start)))
+      : '全天';
+    node.append(el('div', 'mc-block-time', timeText));
+    if (ev.children && ev.children.length) {
+      node.append(el('div', 'mc-block-sub', String(ev.children.length) + ' 子项'));
+    }
+    node.title = ev.title + '\n' + timeText
+      + (ev.path ? '\n' + ev.path + (ev.line ? ':' + ev.line : '') : '')
+      + '\n单击打开源文件 · 双击切换完成 · 右键改颜色 · 拖上下边缘改时间';
+
+    if (ev.writable && !ev.virtual) {
+      node.draggable = true;
+      node.addEventListener('dragstart', function (e) {
+        e.dataTransfer.setData('text/plain', ev.id);
+        e.dataTransfer.effectAllowed = 'move';
+        // 拖块会在松手后残留一次 click，先挡住以免打开笔记
+        guardClicks(300);
+      });
+    }
+    node.addEventListener('click', function (e) { e.stopPropagation(); if (clicksGuarded()) return; void openEvent(ev); });
+    node.addEventListener('dblclick', function (e) { e.stopPropagation(); if (clicksGuarded()) return; void toggleTask(ev.id); });
+    node.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      openColorMenu(ev, e.clientX, e.clientY);
+    });
+    attachBlockResize(node, ev, geoInfo);
+    return node;
+  }
+
+  // 重叠任务分栏：按时间簇做列装箱，簇内每个事件拿到 lane / lanes。
+  function layoutLanes(list, startHour, endHour, rowH) {
+    var items = [];
+    (list || []).forEach(function (ev) {
+      if (!ev || !ev.start) return;
+      var s = minutesOf(ev.start);
+      var e = ev.end ? minutesOf(ev.end) : s + (settings.defaultDuration || 30);
+      if (ev.end && ev.end.getTime() - ev.start.getTime() > 12 * 3600 * 1000) e = endHour * 60;
+      if (e <= s) e = s + (settings.defaultDuration || 30);
+      s = clamp(s, startHour * 60, endHour * 60);
+      e = clamp(e, startHour * 60, endHour * 60);
+      if (e <= s) return;
+      items.push({ ev: ev, s: s, e: e });
+    });
+    items.sort(function (a, b) { return (a.s - b.s) || ((b.e - b.s) - (a.e - a.s)); });
+    var clusters = [], cur = [], curEnd = -1;
+    items.forEach(function (it) {
+      if (cur.length && it.s >= curEnd) { clusters.push(cur); cur = []; curEnd = -1; }
+      cur.push(it);
+      curEnd = Math.max(curEnd, it.e);
+    });
+    if (cur.length) clusters.push(cur);
+    clusters.forEach(function (cl) {
+      var laneEnds = [];
+      cl.forEach(function (it) {
+        var lane = 0;
+        while (lane < laneEnds.length && laneEnds[lane] > it.s) lane++;
+        laneEnds[lane] = it.e;
+        it.lane = lane;
+      });
+      cl.forEach(function (it) { it.lanes = laneEnds.length; });
+    });
+    return items.map(function (it) {
+      var top = (it.s - startHour * 60) / 60 * rowH;
+      var height = Math.max(22, (it.e - it.s) / 60 * rowH - 2);
+      return { ev: it.ev, top: top, height: height, lane: it.lane || 0, lanes: it.lanes || 1 };
+    });
+  }
+
+  function hostWidthForPanel(host) {
+    try {
+      var w = host && (host.clientWidth || (host.parentElement && host.parentElement.clientWidth));
+      if (w && w > 80) return w;
+    } catch (_) { /* noop */ }
+    return 300;
+  }
+
+  // lanes <= 1：铺满；宽度够：并排分栏留间隙；太窄：错位叠放，保证可点可选。
+  // 分栏用 left/right 百分比内缩实现，宽度自适应，不会越出列边界。
+  // 返回相对轨道容器的左右内缩：纵向 gutter 由轨道统一让出，块只做百分比分栏。
+  function laneGeometry(geo, trackWidth, minLane) {
+    var lanes = geo.lanes || 1;
+    var gap = clamp(parseFloat(settings.laneGap) || 0, 0, 14);
+    if (lanes <= 1) return { left: '0px', right: '0px', zIndex: 2, lanes: 1 };
+    var laneWidth = (trackWidth - gap * (lanes - 1)) / lanes;
+    // 太窄时退化为两栏：前两栏并排，第 3 栏起向右错位，保证每块都能看到并点到
+    if (laneWidth < (minLane || 62)) {
+      var cols = Math.min(lanes, 2);
+      var w2 = 100 / cols;
+      var g2 = gap / 2;
+      if (geo.lane < cols) {
+        return {
+          left: 'calc(' + (w2 * geo.lane) + '% + ' + (geo.lane === 0 ? 0 : g2) + 'px)',
+          right: 'calc(' + (w2 * (cols - 1 - geo.lane)) + '% + ' + (geo.lane === cols - 1 ? 0 : g2) + 'px)',
+          zIndex: 2 + geo.lane,
+          lanes: lanes
+        };
+      }
+      var extra = (geo.lane - cols + 1) * 12;
+      return {
+        left: 'calc(' + (w2 * (cols - 1)) + '% + ' + (g2 + extra) + 'px)',
+        right: '0px',
+        zIndex: 2 + geo.lane,
+        lanes: lanes
+      };
+    }
+    var w = 100 / lanes;
+    var pad = gap / 2;
+    return {
+      left: 'calc(' + (w * geo.lane) + '% + ' + (geo.lane === 0 ? 0 : pad) + 'px)',
+      right: 'calc(' + (w * (lanes - 1 - geo.lane)) + '% + ' + (geo.lane === lanes - 1 ? 0 : pad) + 'px)',
+      zIndex: 2 + geo.lane,
+      lanes: lanes
+    };
+  }
+
+  function showCreateBar(host, dayKey, minutes, endMinutes) {
+    var old = host.querySelector('.mc-create-bar');
+    if (old) old.remove();
+    var bar = el('div', 'mc-create-bar');
+    var title = el('input', 'mc-input');
+    title.type = 'text';
+    title.placeholder = '新日程标题，回车创建';
+    var time = el('input', 'mc-input mc-time-input');
+    time.type = 'time';
+    time.value = minutes === null || minutes === undefined ? '' : fmtMinutes(minutes);
+    var endTime = el('input', 'mc-input mc-time-input');
+    endTime.type = 'time';
+    endTime.value = endMinutes === null || endMinutes === undefined ? '' : fmtMinutes(endMinutes);
+    function parseTimeInput(input) {
+      if (!input.value) return null;
+      var p = input.value.split(':');
+      var h = parseInt(p[0], 10), m = parseInt(p[1], 10);
+      return isNaN(h) || isNaN(m) ? null : h * 60 + m;
+    }
+    var ok = btn('创建', '创建日程', function () {
+      void createTask(dayKey, parseTimeInput(time), title.value, parseTimeInput(endTime));
+    });
+    title.addEventListener('keydown', function (e) { if (e.key === 'Enter') ok.click(); });
+    bar.append(title, time, endTime, ok, btn('取消', '', function () { bar.remove(); }));
+    host.insertBefore(bar, host.firstChild);
+    // preventScroll：输入框在容器顶部，聚焦会让整页跳回顶端
+    try { title.focus({ preventScroll: true }); } catch (_) { title.focus(); }
+  }
+
+  // ---------------------------------------------------------------------------
+  // calendar view
+  // ---------------------------------------------------------------------------
+  function rangeForView() {
+    var a = calState.anchor;
+    var ws = settings.weekStart || 1;
+    if (calState.view === 'week') { var s = startOfWeek(a, ws); return [s, addDays(s, 6)]; }
+    if (calState.view === 'day') return [a, a];
+    if (calState.view === '3day') return [a, addDays(a, 2)];
+    if (calState.view === 'gantt') return [startOfWeek(a, ws), addDays(startOfWeek(a, ws), 29)];
+    var first = new Date(a.getFullYear(), a.getMonth(), 1, 12);
+    var ms = startOfWeek(first, ws);
+    return [ms, addDays(ms, 41)];
+  }
+
+  function shiftAnchor(delta) {
+    if (calState.view === 'day') calState.anchor = addDays(calState.anchor, delta);
+    else if (calState.view === '3day') calState.anchor = addDays(calState.anchor, delta * 3);
+    else if (calState.view === 'week') calState.anchor = addDays(calState.anchor, delta * 7);
+    else if (calState.view === 'gantt') calState.anchor = addDays(calState.anchor, delta * 30);
+    else calState.anchor = new Date(calState.anchor.getFullYear(), calState.anchor.getMonth() + delta, 1, 12);
+  }
+
+  function titleForRange() {
+    var r = rangeForView();
+    if (calState.view === 'day') return r[0].getFullYear() + '年' + (r[0].getMonth()+1) + '月' + r[0].getDate() + '日';
+    // 月视图标题必须用 anchor 所在年月；range[0] 是周起始日，常落在上个月。
+    if (calState.view === 'month') return calState.anchor.getFullYear() + '年' + (calState.anchor.getMonth()+1) + '月';
+    return dateKey(r[0]) + ' — ' + dateKey(r[1]);
+  }
+
+  function buildToolbar(host) {
+    var bar = el('div', 'mc-toolbar');
+    applyFont(bar);
+    bar.append(
+      btn('◀', '上一段', function () { shiftAnchor(-1); void calendarApi.refresh(); }),
+      btn('今天', '回到今天', function () {
+        var now = new Date();
+        calState.anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+        calState.scrollToToday = true;
+        void calendarApi.refresh();
+      }),
+      btn('▶', '下一段', function () { shiftAnchor(1); void calendarApi.refresh(); })
+    );
+    var sel = el('select', 'mc-view-select');
+    [['month','月'],['week','周'],['day','日'],['3day','3日'],['agenda','议程'],['list','列表'],['gantt','甘特']].forEach(function (v) {
+      var o = el('option', null, v[1]); o.value = v[0]; sel.append(o);
+    });
+    sel.value = calState.view;
+    sel.addEventListener('change', function () { calState.view = sel.value; void calendarApi.refresh(); });
+    bar.append(sel);
+    bar.append(btn('新建', '在当前定位日期新建日程', function () { showCreateBar(calState.container, dateKey(calState.anchor), null); }));
+    bar.append(el('span', 'mc-hint', '右键任务块可改颜色'));
+    host.append(bar);
+    calState.toolbar = bar;
+    return function () { bar.remove(); };
+  }
+
+  function renderHeader(host) {
+    var head = el('div', 'mc-head');
+    head.append(el('div', 'mc-title', titleForRange()));
+    var filters = el('div', 'mc-filters');
+    Object.keys(SOURCE_LABELS).forEach(function (src) {
+      var lab = el('label', 'mc-filter');
+      var cb = el('input'); cb.type = 'checkbox'; cb.checked = !calState.hiddenSources[src];
+      cb.addEventListener('change', function () { calState.hiddenSources[src] = !cb.checked; void calendarApi.refresh(); });
+      lab.append(cb, el('span', null, SOURCE_LABELS[src]));
+      filters.append(lab);
+    });
+    head.append(filters);
+    host.append(head);
+  }
+
+  function renderMonth(host, range) {
+    var grid = el('div', 'mc-month');
+    var ws = settings.weekStart || 1;
+    var names = [];
+    for (var i = 0; i < 7; i++) names.push(WEEKDAYS_CN[(ws + i) % 7]);
+    names.forEach(function (n, idx) {
+      var wd = (ws + idx) % 7;
+      grid.append(el('div', 'mc-dow' + (wd === 0 || wd === 6 ? ' mc-weekend' : ''), n));
+    });
+    var maxEvents = settings.density === 'compact' ? 5 : 3;
+    var d = range[0];
+    var todayKey = dateKey(new Date());
+    for (var k = 0; k < 42; k++) {
+      // 必须用 IIFE 锁定每格日期：var key 会被循环推进，闭包会全部指向最后一格。
+      (function (cellDate) {
+        var key = dateKey(cellDate);
+        var isToday = key === todayKey;
+        var isWeekend = cellDate.getDay() === 0 || cellDate.getDay() === 6;
+        var cell = el('div', 'mc-cell'
+          + (cellDate.getMonth() === calState.anchor.getMonth() ? '' : ' mc-out')
+          + (isWeekend ? ' mc-weekend' : '')
+          + (isToday ? ' mc-today' : ''));
+        cell.setAttribute('data-date', key);
+        var top = el('div', 'mc-cell-top');
+        top.append(el('span', 'mc-daynum', cellDate.getDate()));
+        if (settings.showWeekNumbers) top.append(el('span', 'mc-weeknum', 'W' + weekNumber(cellDate)));
+        cell.append(top);
+        if (settings.showLunar) cell.append(el('div', 'mc-lunar', lunarLabel(cellDate)));
+        if (settings.showHolidays) {
+          var fn = festivalNames(cellDate, settings.holidayPack);
+          if (fn.length) cell.append(el('div', 'mc-festival', fn.join(' · ')));
+        }
+        var events = visibleEvents(key);
+        for (var j = 0; j < Math.min(events.length, maxEvents); j++) cell.append(makeEventNode(events[j], true));
+        if (events.length > maxEvents) cell.append(el('div', 'mc-more', '+' + (events.length - maxEvents)));
+        cell.addEventListener('click', function (e) {
+          if (e.target === this) showCreateBar(host, key, null);
+        });
+        cell.addEventListener('dragover', function (e) { e.preventDefault(); });
+        cell.addEventListener('drop', function (e) {
+          e.preventDefault();
+          var id = e.dataTransfer.getData('text/plain');
+          if (id) void reschedule(id, key, null);
+        });
+        grid.append(cell);
+      })(d);
+      d = addDays(d, 1);
+    }
+    host.append(grid);
+  }
+
+  function weekNumber(d) {
+    var target = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+    target.setDate(target.getDate() + 4 - (target.getDay() || 7));
+    var yearStart = new Date(target.getFullYear(), 0, 1, 12);
+    return Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
+  }
+
+  function renderTimeGrid(host, range) {
+    var startHour = clamp(settings.dayStartHour || 7, 0, 22);
+    var endHour = clamp(settings.dayEndHour || 22, startHour + 1, 24);
+    var rowH = 46;
+    var days = [];
+    for (var d = new Date(range[0].getTime()); d <= range[1]; d = addDays(d, 1)) days.push(new Date(d.getTime()));
+    // 用于判断分栏是否过窄：拿不到宽度时按 900px 估算
+    var hostWidth = 900;
+    try { hostWidth = host.clientWidth || (host.parentElement && host.parentElement.clientWidth) || 900; } catch (_) { /* noop */ }
+    var colWidth = Math.max(120, (hostWidth - 54) / Math.max(1, days.length));
+    var todayKey = dateKey(new Date());
+    var grid = el('div', 'mc-time-grid');
+    var head = el('div', 'mc-time-head');
+    head.append(el('div', 'mc-time-gutter'));
+    days.forEach(function (day) {
+      var isWeekend = day.getDay() === 0 || day.getDay() === 6;
+      var h = el('div', 'mc-time-dayhead'
+        + (isWeekend ? ' mc-weekend' : '')
+        + (dateKey(day) === todayKey ? ' mc-time-dayhead-today' : ''));
+      h.append(el('div', 'mc-time-dayhead-name', WEEKDAYS_CN[day.getDay()] + ' ' + (day.getMonth()+1) + '/' + day.getDate()));
+      h.append(el('div', 'mc-lunar', settings.showLunar ? lunarLabel(day) : ''));
+      head.append(h);
+    });
+    grid.append(head);
+    var body = el('div', 'mc-time-body');
+    var gutter = el('div', 'mc-time-gutter');
+    // 刻度标签与小时行一一对应（每行标注起始时间），不再多出 endHour 标签撑高容器。
+    for (var h = startHour; h < endHour; h++) gutter.append(el('div', 'mc-hour-label', pad(h) + ':00'));
+    body.append(gutter);
+    days.forEach(function (day) {
+      var key = dateKey(day);
+      var isWeekend = day.getDay() === 0 || day.getDay() === 6;
+      var col = el('div', 'mc-time-col'
+        + (isWeekend ? ' mc-weekend' : '')
+        + (key === todayKey ? ' mc-time-col-today' : ''));
+      col.style.height = ((endHour - startHour) * rowH) + 'px';
+      col.setAttribute('data-date', key);
+      var dragState = null;
+      var suppressDblUntil = 0;
+      var snap = settings.snapMinutes || 15;
+
+      function minutesAt(clientY) {
+        var rect = col.getBoundingClientRect();
+        var y = clamp(clientY - rect.top, 0, (endHour - startHour) * rowH);
+        return clamp(Math.round((startHour * 60 + y / rowH * 60) / snap) * snap, startHour * 60, endHour * 60);
+      }
+      function onDragMove(e) {
+        if (!dragState) return;
+        var cur = minutesAt(e.clientY);
+        var lo = Math.min(dragState.start, cur);
+        var hi = Math.max(dragState.start, cur);
+        if (hi - lo < snap) hi = Math.min(endHour * 60, lo + snap);
+        dragState.lo = lo;
+        dragState.hi = hi;
+        dragState.band.style.top = ((lo - startHour * 60) / 60 * rowH) + 'px';
+        dragState.band.style.height = ((hi - lo) / 60 * rowH) + 'px';
+        dragState.band.textContent = fmtMinutes(lo) + ' - ' + fmtMinutes(hi);
+      }
+      function onDragEnd() {
+        document.removeEventListener('mousemove', onDragMove);
+        document.removeEventListener('mouseup', onDragEnd);
+        if (!dragState) return;
+        var st = dragState;
+        dragState = null;
+        if (st.band && st.band.remove) st.band.remove();
+        var lo = st.lo === undefined ? st.start : st.lo;
+        var hi = st.hi === undefined ? Math.min(endHour * 60, st.start + snap) : st.hi;
+        if (hi - lo >= 15) {
+          suppressDblUntil = Date.now() + 400;
+          showCreateBar(host, st.key, lo, hi);
+        }
+      }
+      // 鼠标拖拽圈选时间段：起止分钟吸附到 snapMinutes，松手后带起止时间创建。
+      col.addEventListener('mousedown', function (e) {
+        if (e.button !== 0) return;
+        var rowEl = e.target && e.target.closest ? e.target.closest('.mc-hour-row') : null;
+        if (!rowEl) return;
+        var start = minutesAt(e.clientY);
+        if (start >= endHour * 60) start = endHour * 60 - snap;
+        var band = el('div', 'mc-drag-selection');
+        band.style.top = ((start - startHour * 60) / 60 * rowH) + 'px';
+        band.style.height = (snap / 60 * rowH) + 'px';
+        band.textContent = fmtMinutes(start);
+        col.appendChild(band);
+        dragState = { key: key, start: start, lo: start, hi: Math.min(endHour * 60, start + snap), band: band };
+        document.addEventListener('mousemove', onDragMove);
+        document.addEventListener('mouseup', onDragEnd);
+        e.preventDefault();
+      });
+
+      for (var hh = startHour; hh < endHour; hh++) {
+        var row = el('div', 'mc-hour-row');
+        row.style.height = rowH + 'px';
+        row.setAttribute('data-hour', hh);
+        row.addEventListener('dblclick', function (e) {
+          if (Date.now() < suppressDblUntil) return;
+          showCreateBar(host, key, clamp(minutesAt(e.clientY), startHour * 60, endHour * 60 - 15));
+        });
+        row.addEventListener('dragover', function (e) { e.preventDefault(); });
+        row.addEventListener('drop', function (e) {
+          e.preventDefault();
+          var mins = minutesAt(e.clientY);
+          var id = e.dataTransfer.getData('text/plain');
+          if (id) void reschedule(id, key, clamp(mins, startHour * 60, endHour * 60 - 15));
+        });
+        col.append(row);
+      }
+      var events = visibleEvents(key).filter(function (ev) { return !ev.allDay && ev.start; });
+      // 轨道容器让出左右 gutter 与时间刻度宽度，块在其中按 lane 百分比分栏。
+      var track = el('div', 'mc-lane-track');
+      track.style.height = ((endHour - startHour) * rowH) + 'px';
+      var trackWidth = Math.max(60, colWidth - 16);
+      layoutLanes(events, startHour, endHour, rowH).forEach(function (geo) {
+        var g = laneGeometry(geo, trackWidth);
+        g.top = geo.top;
+        // 上下各留 3px 缝：块之间与块边缘都能点到空白，鼠标不用挤在 1px 上
+        g.height = Math.max(16, geo.height - 3);
+        g.pxPerMin = rowH / 60;
+        g.startHour = startHour;
+        g.endHour = endHour;
+        track.append(makeBlockNode(geo.ev, g));
+      });
+      col.append(track);
+      if (dateKey(new Date()) === key) {
+        var now = new Date();
+        var nm = minutesOf(now);
+        if (nm >= startHour * 60 && nm <= endHour * 60) {
+          var line = el('div', 'mc-now-line');
+          line.style.top = ((nm - startHour * 60) / 60 * rowH) + 'px';
+          col.append(line);
+        }
+      }
+      body.append(col);
+    });
+    grid.append(body);
+    host.append(grid);
+  }
+
+  function renderAgenda(host, range, asList) {
+    var box = el('div', asList ? 'mc-list' : 'mc-agenda');
+    var d = new Date(range[0].getTime());
+    while (d <= range[1]) {
+      var key = dateKey(d);
+      var events = visibleEvents(key);
+      if (asList) {
+        // 列表：扁平连续清单，日期作为行内前缀；不按天分组，也不为空日期占位。
+        events.forEach(function (ev) {
+          var line = el('div', 'mc-list-row');
+          var dateLabel = (d.getMonth() + 1) + '/' + d.getDate() + ' ' + WEEKDAYS_CN[d.getDay()];
+          line.append(el('span', 'mc-list-date', dateLabel));
+          var node = makeEventNode(ev, false, true);
+          node.classList.add('mc-list-event');
+          line.append(node);
+          box.append(line);
+        });
+      } else {
+        // 议程：按天分组，保留农历/节日与空日程提示，适合查看某天安排。
+        var section = el('div', 'mc-agenda-day');
+        var head = el('div', 'mc-agenda-head', (d.getMonth()+1) + '月' + d.getDate() + '日 · ' + WEEKDAYS_CN[d.getDay()]);
+        if (settings.showLunar) head.append(el('span', 'mc-lunar', ' ' + lunarLabel(d)));
+        section.append(head);
+        if (!events.length) section.append(el('div', 'mc-empty', '无日程'));
+        events.forEach(function (ev) {
+          var row = makeEventNode(ev, false, true);
+          section.append(row);
+        });
+        box.append(section);
+      }
+      d = addDays(d, 1);
+    }
+    if (asList && !box.children.length) box.append(el('div', 'mc-empty', '范围内暂无日程'));
+    host.append(box);
+  }
+
+  function renderGantt(host, range) {
+    var box = el('div', 'mc-gantt');
+    var head = el('div', 'mc-gantt-head');
+    head.append(el('div', 'mc-gantt-label', '任务'));
+    var days = [];
+    for (var d = new Date(range[0].getTime()); d <= range[1]; d = addDays(d, 1)) {
+      days.push(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12));
+    }
+    days.forEach(function (day) { head.append(el('div', 'mc-gantt-day', String(day.getDate()))); });
+    box.append(head);
+    var rows = [];
+    store.all.forEach(function (ev) {
+      if (!ev.date || !ev.end) return;
+      // 时段任务用真实开始时刻；全天任务才回退到当天 12:00 锚点。
+      // 否则当天 09:00-11:00 的 end 会早于 12:00 锚点而被误判为无效。
+      var s = ev.start ? new Date(ev.start.getTime()) : fromKey(ev.date);
+      var e = ev.end;
+      if (e <= s) return;
+      rows.push({ ev: ev, s: s, e: e });
+    });
+    if (!rows.length) box.append(el('div', 'mc-empty', '暂无跨天任务'));
+    rows.forEach(function (row) {
+      var line = el('div', 'mc-gantt-row');
+      line.append(el('div', 'mc-gantt-label', row.ev.title));
+      var track = el('div', 'mc-gantt-track');
+      var startIdx = Math.max(0, Math.round((row.s - days[0]) / 86400000));
+      var span = Math.max(1, Math.min(days.length - startIdx, Math.ceil((row.e - row.s) / 86400000)));
+      var bar = el('div', 'mc-gantt-bar', row.ev.title);
+      decorateColor(bar, row.ev);
+      bar.style.marginLeft = (startIdx * 34) + 'px';
+      bar.style.width = Math.max(34, span * 34 - 4) + 'px';
+      bar.addEventListener('click', function () { void openEvent(row.ev); });
+      track.append(bar);
+      line.append(track);
+      box.append(line);
+    });
+    host.append(box);
+  }
+
+  // 重绘会丢掉滚动位置，新建/拖拽后应当停在原处，除非用户显式要求“定位到新任务”
+  function captureScroll() {
+    var list = [];
+    try {
+      var n = calState.container;
+      while (n && n !== document.body) {
+        if (n.scrollHeight > n.clientHeight + 2) list.push([n, n.scrollTop]);
+        n = n.parentElement;
+      }
+      var sc = document.scrollingElement;
+      if (sc) list.push([sc, sc.scrollTop]);
+    } catch (_) { /* noop */ }
+    return list;
+  }
+
+  function restoreScroll(list) {
+    (list || []).forEach(function (item) {
+      try { item[0].scrollTop = item[1]; } catch (_) { /* noop */ }
+    });
+  }
+
+  function focusPendingEvent(host) {
+    var p = calState.pendingFocus;
+    if (!p || !host) return;
+    var day = host.querySelector('[data-date="' + p.key + '"]');
+    if (!day) return;
+    var target = null;
+    var opts = day.querySelectorAll('.mc-block, .mc-event');
+    for (var i = 0; i < opts.length; i++) {
+      if (String(opts[i].textContent).indexOf(p.title) >= 0) { target = opts[i]; break; }
+    }
+    if (!target) target = day;
+    try { if (target.scrollIntoView) target.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) { /* noop */ }
+    if (target.classList) {
+      target.classList.add('mc-flash');
+      setTimeout(function () { try { target.classList.remove('mc-flash'); } catch (_) { /* noop */ } }, 1500);
+    }
+  }
+
+  function drawCalendar() {
+    var host = calState.container;
+    if (!host) return;
+    var keepScroll = captureScroll();
+    host.replaceChildren();
+    applySurface(host);
+    renderHeader(host);
+    var range = rangeForView();
+    if (calState.view === 'month') renderMonth(host, range);
+    else if (calState.view === 'agenda') renderAgenda(host, range, false);
+    else if (calState.view === 'list') renderAgenda(host, range, true);
+    else if (calState.view === 'gantt') renderGantt(host, range);
+    else renderTimeGrid(host, range);
+    if (calState.scrollToToday) {
+      calState.scrollToToday = false;
+      try {
+        var target = host.querySelector('.mc-today');
+        if (target && target.scrollIntoView) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch (_) { /* noop */ }
+      calState.pendingFocus = null;
+    } else if (calState.pendingFocus && settings.scrollAfterCreate) {
+      focusPendingEvent(host);
+      calState.pendingFocus = null;
+    } else {
+      calState.pendingFocus = null;
+      restoreScroll(keepScroll);
+    }
+  }
+
+  calendarApi = {
+    refresh: async function () {
+      var range = rangeForView();
+      await ensureRange(range[0], range[1]);
+      recalcIndex(range[0], range[1]);
+      drawCalendar();
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // Day Planner panel
+  // ---------------------------------------------------------------------------
+  function openNestedEditor(ev) {
+    var box = el('div', 'mc-nested-editor');
+    box.append(el('div', 'mc-nested-title', '嵌套项：' + ev.title));
+    var ta = el('textarea', 'mc-textarea');
+    ta.rows = 8;
+    ta.value = (ev.children || []).join('\n');
+    box.append(ta);
+    var handle = null;
+    var actions = el('div', 'mc-actions');
+    actions.append(btn('保存', '', function () {
+      void saveNested(ev.id, ta.value.split('\n')).then(function () { if (handle && handle.hide) handle.hide(); });
+    }), btn('取消', '', function () { if (handle && handle.hide) handle.hide(); }));
+    box.append(actions);
+    if (ctxRef.ui && ctxRef.ui.floating) handle = ctxRef.ui.floating({ render: function () { return box; } });
+    else ctxRef.ui.notice('当前宿主不支持浮动编辑器', { kind: 'error' });
+  }
+
+  function drawTimeline(host) {
+    if (!host) return;
+    host.replaceChildren();
+    applySurface(host);
+    var dayKey = dateKey(panelState.date);
+    var head = el('div', 'mc-panel-head');
+    head.append(
+      btn('◀', '前一天', function () { panelState.date = addDays(panelState.date, -1); void ensureRange(panelState.date, panelState.date).then(function () { drawTimeline(host); }); }),
+      el('span', 'mc-panel-title', dayKey + ' · ' + WEEKDAYS_CN[panelState.date.getDay()]),
+      btn('▶', '后一天', function () { panelState.date = addDays(panelState.date, 1); void ensureRange(panelState.date, panelState.date).then(function () { drawTimeline(host); }); }),
+      btn('今天', '', function () { panelState.date = new Date(); void ensureRange(panelState.date, panelState.date).then(function () { drawTimeline(host); }); })
+    );
+    host.append(head);
+    host.append(el('div', 'mc-lunar mc-panel-lunar', settings.showLunar ? lunarLabel(panelState.date) : ''));
+
+    var events = visibleEvents(dayKey);
+    var allDay = el('div', 'mc-allday');
+    allDay.append(el('span', 'mc-allday-label', '全天'));
+    events.filter(function (e) { return e.allDay; }).forEach(function (ev) { allDay.append(makeEventNode(ev, true)); });
+    host.append(allDay);
+
+    var startHour = clamp(settings.dayStartHour || 7, 0, 22);
+    var endHour = clamp(settings.dayEndHour || 22, startHour + 1, 24);
+    var rowH = 44;
+    var timeline = el('div', 'mc-timeline');
+    timeline.style.height = ((endHour - startHour) * rowH) + 'px';
+    var timed = events.filter(function (e) { return !e.allDay && e.start; });
+    for (var h = startHour; h < endHour; h++) {
+      var row = el('div', 'mc-tl-row');
+      row.style.height = rowH + 'px';
+      row.append(el('span', 'mc-tl-hour', pad(h) + ':00'));
+      row.addEventListener('dragover', function (e) { e.preventDefault(); });
+      row.addEventListener('drop', function (e) {
+        e.preventDefault();
+        var rect = timeline.getBoundingClientRect();
+        var snap = settings.snapMinutes || 15;
+        var mins = Math.round((startHour * 60 + (e.clientY - rect.top) / rowH * 60) / snap) * snap;
+        var id = e.dataTransfer.getData('text/plain');
+        if (id) void reschedule(id, dayKey, clamp(mins, startHour * 60, endHour * 60 - 15));
+      });
+      timeline.append(row);
+    }
+    var panelTrack = el('div', 'mc-lane-track mc-lane-track-panel');
+    panelTrack.style.height = ((endHour - startHour) * rowH) + 'px';
+    var panelTrackWidth = Math.max(60, hostWidthForPanel(host) - 58);
+    layoutLanes(timed, startHour, endHour, rowH).forEach(function (geo) {
+      var g = laneGeometry(geo, panelTrackWidth, 56);
+      g.top = geo.top;
+      g.height = Math.max(16, geo.height - 3);
+      g.pxPerMin = rowH / 60;
+      g.startHour = startHour;
+      g.endHour = endHour;
+      var node = makeBlockNode(geo.ev, g);
+      (geo.ev.children || []).slice(0, 3).forEach(function (c) { node.append(el('div', 'mc-child', c.replace(/^\s*[-*+]\s*/, ''))); });
+      var more = btn('⋯', '编辑嵌套项', function (e) { e.stopPropagation(); openNestedEditor(geo.ev); });
+      more.className = 'mc-nested-btn';
+      node.append(more);
+      panelTrack.append(node);
+    });
+    timeline.append(panelTrack);
+    if (dateKey(new Date()) === dayKey) {
+      var now = minutesOf(new Date());
+      if (now >= startHour * 60 && now <= endHour * 60) {
+        var line = el('div', 'mc-now-line');
+        line.style.top = ((now - startHour * 60) / 60 * rowH) + 'px';
+        timeline.append(line);
+      }
+    }
+    host.append(timeline);
+
+    var backlog = el('div', 'mc-backlog');
+    backlog.append(el('div', 'mc-backlog-title', 'Backlog · 未排期 ' + store.backlog.length));
+    store.backlog.slice(0, 30).forEach(function (ev) {
+      var item = el('div', 'mc-backlog-item', ev.title);
+      item.draggable = ev.writable;
+      item.setAttribute('data-event-id', ev.id);
+      item.addEventListener('dragstart', function (e) { e.dataTransfer.setData('text/plain', ev.id); });
+      item.addEventListener('click', function () { void openEvent(ev); });
+      backlog.append(item);
+    });
+    host.append(backlog);
+  }
+
+  panelApi = {
+    refresh: function () { if (panelState.el && panelState.el.isConnected) drawTimeline(panelState.el); }
+  };
+
+  // ---------------------------------------------------------------------------
+  // CSS
+  // ---------------------------------------------------------------------------
+  var CSS = `
+.mc-root{
+  --mc-radius:10px;
+  --mc-line:rgba(127,127,127,.20);
+  --mc-line-strong:rgba(127,127,127,.34);
+  --mc-soft:rgba(127,127,127,.09);
+  --mc-hover:rgba(127,127,127,.16);
+  font:inherit;
+  font-size:var(--mc-font-size,var(--write-font-size,16px));
+  color:var(--text-color,inherit);
+  padding:0 8px 28px;
+  -webkit-font-smoothing:antialiased;
+}
+.mc-root *{box-sizing:border-box;}
+.mc-root ::-webkit-scrollbar{width:9px;height:9px;}
+.mc-root ::-webkit-scrollbar-thumb{background:rgba(127,127,127,.34);border-radius:999px;}
+.mc-root ::-webkit-scrollbar-track{background:transparent;}
+
+/* toolbar & header */
+.mc-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0 10px;font-size:var(--mc-font-size,var(--write-font-size,16px));}
+.mc-root .toolbar-button,.mc-color-menu .toolbar-button{
+  font:inherit;font-size:.86em;line-height:1.2;min-height:28px;padding:4px 11px;
+  border:1px solid var(--mc-line-strong);border-radius:8px;background:transparent;
+  color:var(--text-color,inherit);cursor:pointer;
+  transition:background .14s ease,border-color .14s ease,transform .14s ease;
+}
+.mc-root .toolbar-button:hover,.mc-color-menu .toolbar-button:hover{background:var(--mc-hover);border-color:var(--primary-color,var(--mc-line-strong));}
+.mc-root .toolbar-button:active,.mc-color-menu .toolbar-button:active{transform:translateY(1px);}
+.mc-hint{font-size:.74em;opacity:.45;margin-left:2px;align-self:center;}
+.mc-view-select{
+  font:inherit;font-size:.86em;min-height:28px;padding:3px 8px;cursor:pointer;
+  border:1px solid var(--mc-line-strong);border-radius:8px;
+  background:transparent;color:var(--text-color,inherit);
+}
+.mc-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:0 0 10px;}
+.mc-title{font-weight:650;font-size:1.16em;letter-spacing:.2px;}
+.mc-filters{display:flex;flex-wrap:wrap;gap:6px;font-size:.78em;}
+.mc-filter{
+  display:inline-flex;gap:4px;align-items:center;cursor:pointer;
+  padding:3px 9px;border-radius:999px;border:1px solid var(--mc-line);background:var(--mc-soft);
+  transition:background .14s ease;
+}
+.mc-filter:hover{background:var(--mc-hover);}
+
+/* month grid */
+.mc-month{
+  display:grid;grid-template-columns:repeat(7,minmax(0,1fr));
+  gap:1px;background:var(--mc-line-strong);
+  border:1px solid var(--mc-line-strong);border-radius:var(--mc-radius);overflow:hidden;
+}
+.mc-dow{padding:7px 4px;text-align:center;font-weight:600;font-size:.8em;letter-spacing:.5px;opacity:.7;background:var(--mc-surface,transparent);}
+.mc-cell{position:relative;min-height:104px;padding:6px 6px 5px;overflow:hidden;background:var(--mc-surface,#fff);cursor:pointer;transition:background .12s ease;}
+.mc-cell:hover{background:linear-gradient(var(--mc-hover),var(--mc-hover)),var(--mc-surface,#fff);}
+/* 月历网格靠父级背景画线，格子一旦透明就会露出灰底 —— 底色必须不透明，只叠极淡色相 */
+.mc-dow.mc-weekend{opacity:.42;}
+.mc-cell.mc-weekend:not(:hover){background:linear-gradient(rgba(127,127,127,.028),rgba(127,127,127,.028)),var(--mc-surface,#fff);}
+.mc-cell.mc-out:not(:hover){background:var(--mc-surface,#fff);}
+.mc-cell.mc-out .mc-daynum,.mc-cell.mc-out .mc-lunar{opacity:.36;}
+.mc-cell.mc-out .mc-festival{opacity:.5;}
+.mc-cell.mc-out .mc-event{opacity:.72;}
+.mc-cell.mc-today{background:linear-gradient(rgba(96,165,250,.11),rgba(96,165,250,.11)),var(--mc-surface,#fff);box-shadow:inset 0 0 0 2px rgba(96,165,250,.55);}
+.mc-cell-top{display:flex;justify-content:space-between;align-items:center;font-size:.85em;}
+.mc-daynum{font-weight:600;font-variant-numeric:tabular-nums;}
+.mc-today .mc-daynum{
+  display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;
+  border-radius:999px;background:var(--primary-color,#60a5fa);color:#fff;font-weight:700;
+}
+.mc-weeknum{opacity:.5;font-size:.9em;}
+.mc-lunar{font-size:.75em;opacity:.66;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.mc-festival{font-size:.75em;color:var(--primary-color,inherit);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.mc-more{font-size:.72em;opacity:.65;margin-top:3px;padding-left:2px;}
+
+/* event chips (month / agenda / list / all-day) */
+.mc-event{
+  display:flex;gap:4px;align-items:center;margin-top:4px;padding:2px 6px 2px 7px;border-radius:6px;
+  font-size:.78em;line-height:1.45;cursor:pointer;overflow:hidden;white-space:nowrap;
+  background:rgba(var(--mc-rgb,127,127,127),.18);
+  box-shadow:inset 3px 0 0 rgba(var(--mc-rgb,127,127,127),.9);
+  transition:background .14s ease;
+}
+.mc-event:hover{background:rgba(var(--mc-rgb,127,127,127),.32);}
+.mc-event-check{
+  flex:none;width:11px;height:11px;border-radius:3px;
+  border:1.5px solid rgba(var(--mc-rgb,127,127,127),.75);
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:8px;line-height:1;color:#fff;
+}
+.mc-event-check:hover{background:rgba(var(--mc-rgb,127,127,127),.3);}
+.mc-done .mc-event-check{background:rgba(var(--mc-rgb,127,127,127),.9);}
+.mc-event-dot{flex:none;width:6px;height:6px;border-radius:50%;background:rgba(var(--mc-rgb,127,127,127),.95);}
+.mc-event-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500;}
+.mc-event-time{flex:none;margin-left:4px;opacity:.62;font-size:.88em;font-variant-numeric:tabular-nums;}
+.mc-done .mc-event-title{text-decoration:line-through;opacity:.6;}
+.mc-virtual{opacity:.6;}
+.mc-src-festival{background:transparent;box-shadow:none;color:var(--primary-color,inherit);font-weight:600;padding-left:0;overflow:hidden;}
+.mc-src-festival .mc-event-dot{background:var(--primary-color,#60a5fa);}
+
+/* create bar & inputs */
+.mc-create-bar{
+  display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  margin:8px 0;padding:8px;border-radius:10px;
+  border:1px solid var(--mc-line-strong);background:var(--mc-soft);
+  box-shadow:0 8px 24px rgba(0,0,0,.10);
+}
+.mc-input{
+  font:inherit;font-size:.86em;flex:1;min-width:90px;padding:5px 8px;
+  border:1px solid var(--mc-line-strong);border-radius:8px;
+  background:var(--mc-surface,transparent);color:var(--text-color,inherit);
+  outline:none;transition:border-color .14s ease,box-shadow .14s ease;
+}
+.mc-input:focus{border-color:var(--primary-color,#60a5fa);box-shadow:0 0 0 3px rgba(96,165,250,.18);}
+.mc-time-input{flex:0 0 100px;}
+
+/* time grid */
+.mc-time-grid{background:var(--mc-surface,transparent);}
+.mc-time-head{
+  display:flex;position:sticky;top:0;z-index:5;
+  background:var(--mc-surface,transparent);border-bottom:1px solid var(--mc-line-strong);
+  font-size:.82em;
+}
+.mc-time-gutter{flex:0 0 56px;}
+.mc-time-dayhead{flex:1;min-width:0;text-align:center;padding:6px 2px 5px;border-left:1px solid var(--mc-line);}
+.mc-time-dayhead-name{font-weight:600;}
+.mc-time-dayhead-today .mc-time-dayhead-name{color:var(--primary-color,#60a5fa);}
+.mc-time-dayhead-today{box-shadow:inset 0 -2px 0 var(--primary-color,#60a5fa);}
+/* 周末仅在时间网格里给极淡底色，月历表头靠文字淡化区分 */
+.mc-time-col.mc-weekend{background-color:rgba(127,127,127,.022);}
+.mc-time-dayhead.mc-weekend .mc-time-dayhead-name{opacity:.66;}
+.mc-time-body{display:flex;position:relative;overflow:visible;}
+.mc-hour-label{height:46px;display:flex;align-items:flex-start;justify-content:flex-end;padding-right:8px;font-size:.72em;opacity:.5;font-variant-numeric:tabular-nums;}
+.mc-time-col{
+  flex:1;min-width:0;position:relative;border-left:1px solid var(--mc-line);
+  background-image:linear-gradient(to bottom,var(--mc-line) 1px,transparent 1px);
+  background-size:100% 46px;
+}
+.mc-time-col-today{background-color:rgba(96,165,250,.05);}
+.mc-hour-row{height:46px;}
+/* 轨道左右各让出可点击空白：块贴边会让人点不到空白格，无法新建 */
+.mc-lane-track{position:absolute;left:4px;right:12px;top:0;pointer-events:none;}
+.mc-lane-track .mc-block{pointer-events:auto;}
+.mc-lane-track-panel{left:46px;right:12px;}
+.mc-drag-selection{
+  position:absolute;left:3px;right:3px;z-index:3;pointer-events:none;
+  border:1px dashed var(--primary-color,#60a5fa);border-radius:6px;
+  background:rgba(96,165,250,.20);color:var(--text-color,inherit);
+  font-size:.7em;padding:1px 5px;overflow:hidden;white-space:nowrap;
+}
+
+/* event blocks: one solid block, no hour lines showing through */
+.mc-block{
+  position:absolute;z-index:2;display:flex;flex-direction:column;gap:2px;overflow:hidden;
+  padding:4px 7px 4px 10px;cursor:pointer;border-radius:7px;
+  background-color:var(--mc-surface,#fff);
+  background-image:linear-gradient(rgba(var(--mc-rgb,96,165,250),var(--mc-alpha,.22)),rgba(var(--mc-rgb,96,165,250),var(--mc-alpha,.22)));
+  border:1px solid rgba(var(--mc-rgb,96,165,250),.30);
+  box-shadow:0 1px 2px rgba(0,0,0,.07);
+  transition:box-shadow .15s ease,transform .15s ease;
+}
+.mc-block::before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:rgba(var(--mc-rgb,96,165,250),.92);}
+.mc-block:hover{box-shadow:0 6px 16px rgba(0,0,0,.16);transform:translateY(-1px);z-index:7;}
+.mc-block.mc-virtual{border-style:dashed;}
+/* 上下边界拖拽手柄：默认透明，悬停块时显形 */
+.mc-block-resize{position:absolute;left:0;right:0;height:7px;z-index:4;cursor:ns-resize;}
+.mc-block-resize::after{
+  content:'';position:absolute;left:50%;transform:translateX(-50%);
+  width:26px;height:3px;border-radius:2px;background:rgba(var(--mc-rgb,96,165,250),.55);
+  opacity:0;transition:opacity .12s ease;
+}
+.mc-resize-top{top:0;}
+.mc-resize-bottom{bottom:0;}
+.mc-block:hover .mc-block-resize::after{opacity:.9;}
+.mc-block.mc-resizing{box-shadow:0 8px 20px rgba(0,0,0,.20);z-index:8;}
+@keyframes mc-flash{0%,100%{box-shadow:0 0 0 0 rgba(96,165,250,0);}30%{box-shadow:0 0 0 3px rgba(96,165,250,.55);}}
+.mc-flash{animation:mc-flash 1.2s ease-out 1;}
+.mc-block.mc-resizing .mc-block-resize::after{opacity:1;background:var(--primary-color,#60a5fa);}
+.mc-resize-tip{
+  position:absolute;left:50%;transform:translateX(-50%);top:1px;z-index:9;pointer-events:none;
+  padding:0 5px;border-radius:4px;font-size:.62em;line-height:1.6;white-space:nowrap;
+  background:var(--primary-color,#60a5fa);color:#fff;
+}
+.mc-block.mc-done{opacity:.62;}
+.mc-block.mc-block-tiny{flex-direction:row;align-items:center;gap:5px;padding:0 5px 0 8px;}
+.mc-block-tiny .mc-block-head{font-size:.78em;font-weight:600;flex:1;min-width:0;}
+.mc-block-tiny .mc-block-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.mc-block-tiny .mc-block-time{display:block;flex:none;font-size:.66em;opacity:.65;}
+.mc-block-tiny .mc-block-sub{display:none;}
+.mc-block-tiny .mc-block-check{width:10px;height:10px;margin-top:0;border-radius:3px;font-size:8px;}
+.mc-block.mc-block-narrow{padding:3px 4px 3px 8px;gap:1px;}
+.mc-block-narrow .mc-block-head{font-size:.76em;gap:4px;}
+.mc-block-narrow .mc-block-title{-webkit-line-clamp:3;}
+.mc-block-narrow .mc-block-time{font-size:.66em;}
+.mc-block-narrow .mc-block-check{width:10px;height:10px;border-radius:3px;font-size:8px;}
+/* 又矮又窄时优先保住标题，时间交给悬停提示 */
+.mc-block-tiny.mc-block-narrow .mc-block-time{display:none;}
+.mc-block.mc-block-compact{padding:2px 6px 2px 9px;gap:1px;}
+.mc-block-compact .mc-block-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.mc-block-compact .mc-block-time{font-size:.68em;}
+.mc-block-compact .mc-block-sub{display:none;}
+.mc-block-head{display:flex;gap:5px;align-items:flex-start;min-width:0;font-size:.8em;font-weight:600;line-height:1.25;}
+.mc-block-title{overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;word-break:break-word;}
+.mc-block-time{font-size:.72em;opacity:.66;font-variant-numeric:tabular-nums;letter-spacing:.2px;}
+.mc-block-sub{font-size:.68em;opacity:.58;}
+.mc-block-check{
+  flex:none;width:12px;height:12px;margin-top:2px;border-radius:4px;
+  border:1.5px solid rgba(var(--mc-rgb,96,165,250),.7);
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:9px;line-height:1;color:#fff;
+}
+.mc-block-check:hover{background:rgba(var(--mc-rgb,96,165,250),.28);}
+.mc-block.mc-done .mc-block-check{background:rgba(var(--mc-rgb,96,165,250),.9);}
+.mc-block.mc-done .mc-block-title{text-decoration:line-through;}
+
+/* color picker */
+.mc-color-menu{
+  position:fixed;z-index:2147483000;min-width:204px;padding:9px;border-radius:12px;
+  background:var(--mc-surface,#fff);border:1px solid var(--mc-line-strong);
+  box-shadow:0 16px 40px rgba(0,0,0,.24);color:var(--text-color,inherit);font-size:12px;
+}
+.mc-color-menu-title{font-weight:650;margin-bottom:8px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.9;}
+.mc-swatches{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;}
+.mc-swatch{
+  width:18px;height:18px;padding:0;border-radius:50%;cursor:pointer;
+  border:2px solid transparent;background:rgb(var(--mc-rgb,127,127,127));
+  transition:transform .12s ease;
+}
+.mc-swatch:hover{transform:scale(1.16);}
+.mc-swatch.mc-swatch-on{border-color:var(--text-color,#666);}
+.mc-swatch.mc-swatch-auto{outline:1px dashed rgba(127,127,127,.65);outline-offset:2px;}
+.mc-color-reset{margin-top:9px;width:100%;display:block;}
+
+/* now line */
+.mc-now-line{position:absolute;left:0;right:0;height:2px;z-index:1;border-radius:2px;background:var(--error-color,#f43f5e);}
+.mc-now-line::before{content:'';position:absolute;left:-4px;top:-3px;width:8px;height:8px;border-radius:50%;background:var(--error-color,#f43f5e);}
+
+/* agenda & list */
+.mc-agenda{display:flex;flex-direction:column;gap:10px;}
+.mc-agenda-day{border:1px solid var(--mc-line);border-radius:10px;padding:8px 10px;background:var(--mc-soft);}
+.mc-agenda-head{display:flex;align-items:baseline;gap:6px;font-weight:650;margin-bottom:5px;}
+.mc-list{display:flex;flex-direction:column;}
+.mc-list-row{display:flex;gap:8px;align-items:flex-start;padding:4px 0;border-bottom:1px solid var(--mc-line);}
+.mc-list-date{flex:0 0 74px;font-size:.78em;opacity:.6;padding-top:4px;font-variant-numeric:tabular-nums;}
+.mc-list-event{flex:1;margin-top:0;}
+.mc-empty{text-align:center;font-size:.8em;opacity:.5;padding:14px;border:1px dashed var(--mc-line);border-radius:9px;}
+
+/* gantt */
+.mc-gantt{overflow:auto;border:1px solid var(--mc-line);border-radius:var(--mc-radius);}
+.mc-gantt-head{display:flex;border-bottom:1px solid var(--mc-line-strong);font-size:.82em;}
+.mc-gantt-label{flex:0 0 140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 6px;}
+.mc-gantt-day{flex:0 0 34px;text-align:center;font-size:.75em;opacity:.65;}
+.mc-gantt-row{display:flex;align-items:center;border-bottom:1px solid var(--mc-line);}
+.mc-gantt-row:last-child{border-bottom:none;}
+.mc-gantt-track{position:relative;height:26px;overflow:hidden;}
+.mc-gantt-bar{
+  height:20px;margin-top:3px;border-radius:6px;font-size:.72em;padding:2px 8px;
+  white-space:nowrap;overflow:hidden;cursor:pointer;
+  background-color:var(--mc-surface,#fff);
+  background-image:linear-gradient(rgba(var(--mc-rgb,96,165,250),.30),rgba(var(--mc-rgb,96,165,250),.30));
+  border:1px solid rgba(var(--mc-rgb,96,165,250),.42);
+  box-shadow:inset 3px 0 0 rgba(var(--mc-rgb,96,165,250),.9);
+}
+
+/* day planner panel */
+.mc-panel{padding:0 4px 16px;}
+.mc-panel-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;}
+.mc-panel-title{flex:1;text-align:center;font-weight:650;font-size:.92em;}
+.mc-panel-lunar{margin-bottom:6px;}
+.mc-allday{display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding:6px 0;border-bottom:1px solid var(--mc-line);margin-bottom:6px;}
+.mc-allday-label{font-size:.76em;opacity:.55;}
+.mc-timeline{position:relative;border:1px solid var(--mc-line);border-radius:9px;background:var(--mc-surface,transparent);}
+.mc-tl-row{height:44px;position:relative;border-bottom:1px solid var(--mc-line);}
+.mc-tl-row:last-child{border-bottom:none;}
+.mc-tl-hour{position:absolute;left:0;top:1px;width:40px;text-align:right;padding-right:5px;font-size:.7em;opacity:.5;font-variant-numeric:tabular-nums;}
+.mc-child{font-size:.7em;opacity:.7;padding-left:6px;border-left:2px solid rgba(var(--mc-rgb,127,127,127),.4);margin-top:2px;}
+.mc-nested-btn{margin-left:auto;flex:none;padding:0 5px;font-size:.72em;line-height:1.2;border:none;background:transparent;color:inherit;cursor:pointer;opacity:.6;}
+.mc-nested-btn:hover{opacity:1;}
+.mc-backlog{margin-top:10px;border-top:1px solid var(--mc-line);padding-top:8px;}
+.mc-backlog-title{font-weight:650;font-size:.86em;margin-bottom:5px;opacity:.85;}
+.mc-backlog-item{
+  padding:4px 8px;margin-bottom:4px;border-radius:7px;font-size:.82em;cursor:grab;
+  background:var(--mc-soft);border:1px solid transparent;
+  transition:background .14s ease,border-color .14s ease;
+}
+.mc-backlog-item:hover{background:var(--mc-hover);border-color:var(--mc-line-strong);}
+
+/* floating editors */
+.mc-nested-editor{padding:12px;min-width:280px;}
+.mc-nested-title{font-weight:650;margin-bottom:8px;}
+.mc-textarea{
+  width:100%;font:inherit;font-size:.88em;padding:6px 8px;border-radius:8px;outline:none;
+  background:var(--mc-surface,transparent);color:var(--text-color,inherit);
+  border:1px solid var(--mc-line-strong);
+}
+.mc-textarea:focus{border-color:var(--primary-color,#60a5fa);box-shadow:0 0 0 3px rgba(96,165,250,.18);}
+.mc-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:10px;}
+`;
+
+  // ---------------------------------------------------------------------------
+  // style injection: prefer host API, always keep a direct <style> fallback
+  // ---------------------------------------------------------------------------
+  var injectedStyleEl = null;
+  var injectedStyleOwned = false;
+
+  function installCss() {
+    if (ctxRef && ctxRef.ui && ctxRef.ui.addStyle) {
+      try {
+        var handle = ctxRef.ui.addStyle(CSS);
+        if (handle) addCleanup(handle);
+      } catch (_) { /* fall through to direct style */ }
+    }
+    try {
+      if (typeof document === 'undefined' || !document.head) return;
+      injectedStyleEl = document.getElementById('morz-calendar-tasks-style');
+      if (!injectedStyleEl) {
+        injectedStyleEl = document.createElement('style');
+        injectedStyleEl.id = 'morz-calendar-tasks-style';
+        injectedStyleEl.textContent = CSS;
+        document.head.appendChild(injectedStyleEl);
+        injectedStyleOwned = true;
+      }
+    } catch (_) { /* noop */ }
+  }
+
+  function removeCss() {
+    if (injectedStyleOwned && injectedStyleEl && injectedStyleEl.remove) {
+      try { injectedStyleEl.remove(); } catch (_) { /* noop */ }
+    }
+    injectedStyleEl = null;
+    injectedStyleOwned = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // activate / deactivate
+  // ---------------------------------------------------------------------------
+  module.exports = {
+    async activate(ctx) {
+      ctxRef = ctx;
+      settings = Object.assign({}, DEFAULTS, (await ctx.settings.get()) || {});
+      settings.hiddenSources = settings.hiddenSources || {};
+      parserSettings = settings;
+
+      installCss();
+      await loadColorState();
+
+      if (ctx.settings && ctx.settings.defineSchema) {
+        ctx.settings.defineSchema([
+          { key: 'defaultView', label: '默认视图', type: 'select', options: [['month','月'],['week','周'],['day','日'],['3day','3日'],['agenda','议程'],['list','列表'],['gantt','甘特']] },
+          { key: 'weekStart', label: '每周第一天', type: 'select', options: [['0','周日'],['1','周一'],['6','周六']] },
+          { key: 'dayStartHour', label: '时间轴起始小时', type: 'number', min: 0, max: 22 },
+          { key: 'dayEndHour', label: '时间轴结束小时', type: 'number', min: 1, max: 24 },
+          { key: 'snapMinutes', label: '拖拽吸附（分钟）', type: 'number', min: 5, max: 60 },
+          { key: 'defaultDuration', label: '默认时长（分钟）', type: 'number', min: 5, max: 240 },
+          { key: 'dateField', label: '日历显示日期字段', type: 'select', options: [['scheduled','⏳ 计划'],['start','🛫 开始'],['due','📅 截止']] },
+          { key: 'strictDate', label: '严格模式：缺失显示字段不回退', type: 'boolean' },
+          { key: 'writeFormat', label: '写回时间格式', type: 'select', options: [['dayplanner','Day Planner 时段'],['legacy','括号时段'],['studio','简洁时段']] },
+          { key: 'hiddenStatuses', label: '隐藏状态字符（逗号分隔）', type: 'text', placeholder: '-? ' },
+          { key: 'showCompleted', label: '显示已完成任务', type: 'boolean' },
+          { key: 'showLunar', label: '显示农历', type: 'boolean' },
+          { key: 'showHolidays', label: '显示节日', type: 'boolean' },
+          { key: 'holidayPack', label: '节日地区包', type: 'select', options: [['cn','中国大陆'],['hk','中国香港地区'],['tw','中国台湾地区'],['intl','国际'],['off','关闭']] },
+          { key: 'showWeekNumbers', label: '显示周数', type: 'boolean' },
+          { key: 'density', label: '月视图密度', type: 'select', options: [['normal','标准'],['compact','紧凑']] },
+          { key: 'fontMode', label: '界面字号', type: 'select', options: [['host','跟随 Morz 设置'],['custom','自定义']] },
+          { key: 'customFontSize', label: '自定义字号（px）', type: 'number', min: 10, max: 24 },
+          { key: 'colorMode', label: '任务块配色', type: 'select', options: [['tag','按 #标签 / 来源自动'],['single','统一颜色']] },
+          { key: 'accentColor', label: '统一颜色', type: 'select', options: PALETTE.map(function (p) { return [p.id, p.label]; }) },
+          { key: 'blockOpacity', label: '块颜色浓度（%）', type: 'number', min: 8, max: 60 },
+          { key: 'laneGap', label: '重叠任务间距（px）', type: 'number', min: 0, max: 14 },
+          { key: 'scrollAfterCreate', label: '创建后定位到新任务', type: 'boolean' },
+          { key: 'previewRecurring', label: '预览重复任务', type: 'boolean' },
+          { key: 'sourceTasks', label: '数据来源：任务行', type: 'boolean' },
+          { key: 'sourceDaily', label: '数据来源：日记时间块', type: 'boolean' },
+          { key: 'sourceFrontmatter', label: '数据来源：笔记属性任务', type: 'boolean' },
+          { key: 'sourceIcs', label: '数据来源：本地 ICS', type: 'boolean' },
+          { key: 'sourceFestivals', label: '数据来源：农历节日', type: 'boolean' }
+        ]);
+      }
+
+      calState.view = settings.defaultView || 'month';
+
+      if (ctx.views && ctx.views.register) {
+        addCleanup(ctx.views.register({
+          id: 'calendar',
+          name: '日历与任务',
+          icon: 'calendar-days',
+          toolbar: buildToolbar,
+          render(container) {
+            calState.container = container;
+            container.classList.add('mc-root');
+            applyFont(container);
+            void calendarApi.refresh();
+            return function () { calState.container = null; };
+          },
+          canGoBack: function () { return false; },
+          onBack: function () { return false; }
+        }));
+      }
+
+      if (ctx.ui && ctx.ui.panel) {
+        addCleanup(ctx.ui.panel({
+          id: 'day-planner',
+          name: '今日 Timeline',
+          icon: '<path d="M4 6h16M4 12h10M4 18h13"/>',
+          render: async function () {
+            var wrap = el('div', 'mc-root mc-panel');
+            panelState.el = wrap;
+            applyFont(wrap);
+            applySurface(wrap);
+            await ensureRange(panelState.date, panelState.date);
+            recalcIndex(panelState.date, panelState.date);
+            drawTimeline(wrap);
+            return wrap;
+          }
+        }));
+      }
+
+      if (ctx.ui && ctx.ui.statusBar) {
+        statusHandle = ctx.ui.statusBar({
+          id: 'calendar-summary',
+          title: '日历与任务',
+          text: function () {
+            var key = dateKey(new Date());
+            var list = store.byDay.get(key) || [];
+            var now = minutesOf(new Date());
+            var soon = list.filter(function (e) {
+              return e.start && minutesOf(e.start) >= now && minutesOf(e.start) <= now + 180;
+            }).length;
+            return '日历 ' + list.length + ' 项 · 未来3小时 ' + soon;
+          },
+          onClick: function () { if (ctx.views && ctx.views.open) ctx.views.open('calendar'); }
+        });
+      }
+
+      if (ctx.ui && ctx.ui.command) {
+        ctx.ui.command({ id: 'open-calendar', name: '打开日历与任务', run: function () { ctx.views.open('calendar'); } });
+        ctx.ui.command({ id: 'open-day-planner', name: '打开今日 Timeline', run: function () {
+          if (ctx.ui.openPanel) ctx.ui.openPanel('day-planner');
+          else ctx.ui.notice('请在右栏空白处右键勾选「今日 Timeline」');
+        } });
+        ctx.ui.command({ id: 'calendar-today', name: '日历：回到今天', run: function () {
+          var now = new Date();
+          calState.anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+          calState.scrollToToday = true;
+          void calendarApi.refresh();
+        } });
+        ctx.ui.command({ id: 'calendar-open-daily', name: '日历：打开当前日期日记', run: async function () {
+          if (!ctxRef.daily || !ctxRef.daily.path) {
+            ctxRef.ui.notice('当前宿主不支持日记路径解析', { kind: 'error' });
+            return;
+          }
+          var a = calState.anchor;
+          var path = await ctxRef.daily.path(new Date(a.getFullYear(), a.getMonth(), a.getDate(), 12));
+          if (!path) return;
+          if (ctxRef.openFile) await ctxRef.openFile(path, { newTab: true });
+          else ctxRef.ui.notice('当前宿主不支持打开文件', { kind: 'error' });
+        } });
+        ctx.ui.command({ id: 'calendar-toggle-lunar', name: '日历：切换农历显示', run: async function () {
+          settings.showLunar = !settings.showLunar;
+          await ctx.settings.set({ showLunar: settings.showLunar });
+          refreshAll();
+        } });
+      }
+
+      if (ctx.timers && ctx.timers.debounce) {
+        scheduleRebuild = ctx.timers.debounce(function () { void rebuild(); }, 150);
+      }
+
+      if (ctx.meta && ctx.meta.onChange) addCleanup(ctx.meta.onChange(function () { scheduleRebuild(); }));
+      if (ctx.vault && ctx.vault.on) {
+        ['create', 'modify', 'delete', 'rename'].forEach(function (evt) {
+          addCleanup(ctx.vault.on(evt, function () { invalidateDaily(); scheduleRebuild(); }));
+        });
+      }
+      if (ctx.settings && ctx.settings.onChange) {
+        addCleanup(ctx.settings.onChange(async function () {
+          settings = Object.assign({}, settings, (await ctx.settings.get()) || {});
+          settings.hiddenSources = settings.hiddenSources || {};
+          parserSettings = settings;
+          await rebuild();
+        }));
+      }
+      if (ctx.theme && ctx.theme.onChange) addCleanup(ctx.theme.onChange(function () { refreshAll(); }));
+      if (ctx.timers && ctx.timers.setInterval) {
+        addCleanup(ctx.timers.setInterval(function () { panelApi.refresh(); }, 60000));
+      }
+
+      await rebuild();
+    },
+
+    deactivate() {
+      for (var i = 0; i < cleanups.length; i++) {
+        try {
+          var c = cleanups[i];
+          if (typeof c === 'function') c();
+          else if (c && typeof c.dispose === 'function') c.dispose();
+          else if (c && typeof c.remove === 'function') c.remove();
+        } catch (_) { /* noop */ }
+      }
+      cleanups = [];
+      removeCss();
+      closeColorMenu();
+      if (colorsDirty) void persistColors();
+      // calendarApi / panelApi 是模块级单例，禁用时不能置空，否则重新启用后视图无法刷新。
+      statusHandle = null;
+      store.all = []; store.base = []; store.byDay = new Map();
+    }
+  };
+
+  var scheduleRebuild = function () { void rebuild(); };
+})();
