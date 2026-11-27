@@ -2,11 +2,6 @@
 
 Morz 原生插件：把日历视图放大到可用尺寸，支持农历与节日、彩色任务块、重叠任务分栏、Day Planner 日视图，并按 Tasks 语法读写任务。
 
-- 插件 id：`morz-calendar-tasks`
-- 仓库：`juestchaos/morz-calendar-task`
-- 作者：PKMer
-- 版本：0.3.0
-
 ## 安装
 
 **插件市场**：搜索「日历与任务」安装。
