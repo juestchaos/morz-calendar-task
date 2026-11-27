@@ -34,6 +34,7 @@
     laneGap: 6,
     scrollAfterCreate: false,
     previewRecurring: false,
+    yieldOnNoteOpen: true,
     sourceTasks: true,
     sourceDaily: true,
     sourceFrontmatter: true,
@@ -335,6 +336,50 @@
       swatches.append(sw);
     });
     menu.append(swatches);
+
+    // 操作区：打开 / 完成 / 删除。删除是破坏性操作，菜单内两步确认，不用系统对话框。
+    var actions = el('div', 'mc-menu-actions');
+    var actionCount = 0;
+    if (ev.path) {
+      actions.append(btn('打开笔记', '在编辑器里打开这一条所在的笔记', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        closeColorMenu();
+        void openEvent(ev);
+      }));
+      actionCount++;
+    }
+    if (ev.writable && !ev.virtual && (ev.source === 'task' || ev.source === 'daily')) {
+      actions.append(btn(ev.status === 'done' ? '取消完成' : '标记完成', '与笔记里的勾选状态双向同步', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        closeColorMenu();
+        void toggleTask(ev.id);
+      }));
+      actionCount++;
+    }
+    if (ev.writable && !ev.virtual && ev.path && ev.line != null) {
+      var armed = false;
+      var delBtn = btn('删除任务', '从笔记里删除这一行（子项一并删除）', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        if (!armed) {
+          armed = true;
+          delBtn.textContent = '再点一次确认';
+          delBtn.classList.add('mc-danger');
+          setTimeout(function () {
+            if (!delBtn.isConnected) return;
+            armed = false;
+            delBtn.textContent = '删除任务';
+            delBtn.classList.remove('mc-danger');
+          }, 3200);
+          return;
+        }
+        closeColorMenu();
+        void deleteTask(ev);
+      });
+      actions.append(delBtn);
+      actionCount++;
+    }
+    if (actionCount) menu.append(actions);
+
     var reset = btn('跟随自动配色', '清除手动颜色', function (e) {
       if (e && e.stopPropagation) e.stopPropagation();
       clearOverride(ev);
@@ -746,7 +791,7 @@
     base: [], backlog: [], daily: new Map(), dailyLoaded: new Set(), festivals: new Map(),
     byDay: new Map(), all: []
   };
-  var calState = { view: 'month', anchor: new Date(), hiddenSources: {}, container: null, toolbar: null, scrollToToday: false };
+  var calState = { view: 'month', anchor: new Date(), hiddenSources: {}, container: null, toolbar: null, scrollToToday: false, viewHandle: null, selfOpenedAt: 0 };
   var panelState = { date: new Date(), el: null };
   var calendarApi = null, panelApi = null, statusHandle = null;
   var cleanups = [];
@@ -777,16 +822,20 @@
   function clicksGuarded() { return Date.now() < clickGuardUntil; }
 
   // 吃掉紧接着的一次 click（捕获阶段），用于鼠标已离开手柄、click 落到别处的场景。
+  // 只吃“空白/块体”上的那次合成点击：勾选框、手柄、菜单、按钮是真操作，必须放行，
+  // 否则调完大小马上点勾选会被一起吃没，表现就是勾选没反应。
   var swallowHandler = null;
   function swallowNextClick() {
     guardClicks(400);
     if (swallowHandler) return;
     swallowHandler = function (e) {
+      var t = e.target;
+      if (t && t.closest && t.closest('.mc-block-check,.mc-event-check,.mc-block-resize,.mc-color-menu,.toolbar-button')) return;
       try { if (e.stopPropagation) e.stopPropagation(); } catch (_) { /* noop */ }
       stopSwallow();
     };
     try { document.addEventListener('click', swallowHandler, true); } catch (_) { /* noop */ }
-    setTimeout(stopSwallow, 500);
+    setTimeout(stopSwallow, 220);
   }
   function stopSwallow() {
     if (!swallowHandler) return;
@@ -850,11 +899,39 @@
     } catch (_) { /* noop */ }
   }
 
+  function toast(msg, kind) {
+    try { if (ctxRef && ctxRef.ui && ctxRef.ui.notice) ctxRef.ui.notice(msg, kind ? { kind: kind } : undefined); } catch (_) { /* noop */ }
+  }
+
   function addCleanup(fn) { if (fn) cleanups.push(fn); }
 
   // ---------------------------------------------------------------------------
   // data loading
   // ---------------------------------------------------------------------------
+  // 宿主任务索引的 text 可能已剥掉 "- [ ] "，勾选状态得单独从索引字段取。
+  // 不合并的话：笔记里已完成的任务在日历里永远显示未完成，点勾选也“看不出变化”。
+  function applyHostTaskState(ev, t) {
+    if (!ev || !t) return;
+    ev.isTask = true;
+    // 行内自带勾选框时以文本为准，索引字段只作补充
+    if (/^\s*(?:[-*+]\s+)?\[[^\]]\]/.test(ev.raw || '')) return;
+    var ck = (typeof t.checked === 'boolean') ? t.checked
+      : (typeof t.completed === 'boolean') ? t.completed
+      : (typeof t.done === 'boolean') ? t.done : null;
+    var st = (t.state !== undefined && t.state !== null && t.state !== '') ? String(t.state)
+      : (t.status !== undefined && t.status !== null && t.status !== '' ? String(t.status) : null);
+    var ch = null;
+    if (ck !== null) ch = ck ? 'x' : ' ';
+    else if (st !== null) {
+      if (st === 'done' || st === 'x' || st === 'X' || st === 'true') ch = 'x';
+      else if (st === 'todo' || st === 'open' || st === 'false') ch = ' ';
+      else if (st.length === 1) ch = st;
+    }
+    if (ch === null) return;
+    ev.statusRaw = ch;
+    ev.status = (ch === 'x' || ch === 'X') ? 'done' : (ch === '-') ? 'cancelled' : (ch === ' ' ? 'todo' : ch);
+  }
+
   async function loadMetaTasks(seen) {
     var out = [];
     if (!ctxRef.meta || !ctxRef.meta.tasks) return out;
@@ -866,6 +943,7 @@
       var raw = t.text || t.title || '';
       var ev = parseLine(raw, null, path, line, false);
       if (!ev) continue;
+      applyHostTaskState(ev, t);
       var key = path + ':' + line;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1082,8 +1160,46 @@
     return fmtMinutes(minutes) + ' - ' + fmtMinutes(end);
   }
 
-  function patchRaw(ev, changes) {
-    var out = String(ev.raw || '');
+  // 索引里的 t.text 可能只是「去掉 - [ ] 的任务正文」，行号也可能 0 基/1 基差一位；
+  // 直接拿它回写会把 - [ ] 任务语法改写成普通时间块，或者写到相邻的空行上，
+  // 于是原行还在、新行又长出来一条。所以回写前一律以文件里的真实行为准。
+  function lineMatches(line, ev) {
+    var s = String(line || '');
+    if (!s || !ev) return false;
+    if (ev.title && s.indexOf(ev.title) < 0) return false;
+    if (ev.timeToken) return s.indexOf(ev.timeToken) >= 0;
+    if (ev.start) return s.indexOf(fmtMinutes(minutesOf(ev.start))) >= 0;
+    return !!ev.title;
+  }
+
+  async function readTextOf(path) {
+    try {
+      if (ctxRef.active && ctxRef.active.path && ctxRef.active.path() === path && ctxRef.active.text) return ctxRef.active.text();
+      return (ctxRef.vault && ctxRef.vault.read) ? await ctxRef.vault.read(path) : '';
+    } catch (_) { return ''; }
+  }
+
+  async function baseRawOf(ev) {
+    if (!ev || !ev.raw) return ev && ev.raw ? ev.raw : '';
+    if (ev.source !== 'task' && ev.source !== 'daily') return ev.raw;
+    if (!ev.path || ev.line == null) return ev.raw;
+    var arr = String(await readTextOf(ev.path) || '').split('\n');
+    if (!arr.length) return ev.raw;
+    var idx = clamp(ev.line - 1, 0, arr.length - 1);
+    if (!lineMatches(arr[idx], ev)) {
+      for (var i = 0; i < arr.length; i++) {
+        if (lineMatches(arr[i], ev)) { idx = i; break; }
+      }
+    }
+    if (lineMatches(arr[idx], ev)) {
+      ev.line = idx + 1;   // 行号以实测位置为准，后续写入才不会错行
+      return arr[idx];
+    }
+    return ev.raw;
+  }
+
+  function patchRaw(ev, changes, baseRaw) {
+    var out = String(baseRaw === undefined || baseRaw === null ? (ev.raw || '') : baseRaw);
     if (changes.minutes !== null && changes.minutes !== undefined) {
       var duration = (changes.endMinutes !== null && changes.endMinutes !== undefined)
         ? Math.max(5, Math.round(changes.endMinutes - changes.minutes))
@@ -1192,11 +1308,12 @@
   async function reschedule(id, dayKey, minutes) {
     var ev = findEvent(id);
     if (!ev || !ev.writable || !ev.raw) return;
+    var base = await baseRawOf(ev);
     var changes = { date: dayKey, minutes: minutes === undefined ? null : minutes };
-    var newLine = patchRaw(ev, changes);
-    if (!newLine || newLine === ev.raw) return;
+    var newLine = patchRaw(ev, changes, base);
+    if (!newLine || newLine === base) return;
 
-    var old = { date: ev.date, start: ev.start, end: ev.end, raw: ev.raw, token: ev.timeToken, allDay: ev.allDay };
+    var old = { date: ev.date, start: ev.start, end: ev.end, raw: base, token: ev.timeToken, allDay: ev.allDay };
     var span = (ev.start && ev.end) ? Math.max(5, Math.round((ev.end.getTime() - ev.start.getTime()) / 60000)) : (settings.defaultDuration || 30);
     var start = (minutes === undefined || minutes === null)
       ? (ev.start ? dateAt(dayKey, minutesOf(ev.start)) : null)
@@ -1242,9 +1359,10 @@
     var ev = findEvent(id);
     if (!ev || !ev.writable || !ev.raw) return;
     var next = ev.status === 'done' ? ' ' : 'x';
-    var newLine = patchRaw(ev, { status: next });
-    if (!newLine || newLine === ev.raw) return;
-    var old = { raw: ev.raw, status: ev.status, statusRaw: ev.statusRaw };
+    var base = await baseRawOf(ev);
+    var newLine = patchRaw(ev, { status: next }, base);
+    if (!newLine || newLine === base) return;
+    var old = { raw: base, status: ev.status, statusRaw: ev.statusRaw };
     // 勾选同样本地先落地，不必等索引刷新
     ev.raw = newLine;
     ev.status = next === 'x' ? 'done' : 'todo';
@@ -1261,9 +1379,42 @@
     }
   }
 
+  // 删除任务：连同它的缩进子项一起从笔记里删掉。行位置以实测为准，
+  // 找不到对应行就放弃（宁可不删，也不删错）。
+  async function deleteTask(ev) {
+    if (!ev || ev.virtual || !ev.writable || !ev.raw) { toast('该来源不支持删除'); return; }
+    if (ev.path == null || ev.line == null) return;
+    try {
+      await baseRawOf(ev);
+      var arr = String(await readTextOf(ev.path) || '').split('\n');
+      var idx = clamp(ev.line - 1, 0, arr.length - 1);
+      if (!lineMatches(arr[idx], ev)) { toast('找不到对应的行，可能已被改动，请稍后再试', 'error'); return; }
+      var indent = (arr[idx].match(/^\s*/) || [''])[0].length;
+      var remove = 1;
+      for (var i = idx + 1; i < arr.length; i++) {
+        if (!arr[i].trim()) break;
+        var lead = (arr[i].match(/^\s*/) || [''])[0].length;
+        if (lead > indent) remove++;
+        else break;
+      }
+      arr.splice(idx, remove);
+      // 删完别留下连续空行（任务行上下常各有一条空行）
+      if (arr[idx - 1] !== undefined && arr[idx] !== undefined && !arr[idx - 1].trim() && !arr[idx].trim()) arr.splice(idx, 1);
+      await writeLines(ev.path, arr);
+      clearOverride(ev);
+      void persistColors();
+      invalidateDaily();
+      await rebuild();
+      toast('已删除「' + (ev.title || '未命名') + '」' + (remove > 1 ? '（含 ' + (remove - 1) + ' 个子项）' : ''));
+    } catch (err) {
+      report(err);
+    }
+  }
+
   async function saveNested(id, childLines) {
     var ev = findEvent(id);
     if (!ev || !ev.path || ev.line == null) return;
+    await baseRawOf(ev);   // 行号同样以实测位置为准
     var text = await ctxRef.vault.read(ev.path);
     var lines = text.split('\n');
     var start = ev.line;
@@ -1282,6 +1433,7 @@
 
   async function openEvent(ev) {
     if (!ev || !ev.path || !ctxRef.openFile) return;
+    markSelfOpen();
     await ctxRef.openFile(ev.path, { newTab: true });
     setTimeout(function () {
       try {
@@ -1301,7 +1453,9 @@
   function visibleEvents(dayKey) {
     var list = (store.byDay.get(dayKey) || []).slice();
     var hidden = String(settings.hiddenStatuses || '').split(/[,，\s]+/).filter(Boolean);
-    var hiddenSources = settings.hiddenSources || {};
+    // 头部勾选框写的是 calState.hiddenSources（会话级），这里必须读同一个源，
+    // 之前读 settings.hiddenSources 导致勾选后过滤完全不生效
+    var hiddenSources = calState.hiddenSources || {};
     return list.filter(function (ev) {
       if (hiddenSources[ev.source]) return false;
       if (!settings.showCompleted && ev.status === 'done') return false;
@@ -1310,15 +1464,33 @@
     });
   }
 
+  // 完成勾选框：与笔记里的 - [ ] / - [x] 双向同步。
+  // 必须自己拦掉 mousedown/dragstart，否则按在勾选框上会被当成「拖动整块」，
+  // 松手后又补发一次 click 落到块上，看起来就是「勾选没生效还乱跳」。
+  function makeCheckBox(ev, cls) {
+    var done = ev.status === 'done';
+    var box = el('span', cls, done ? '✓' : '');
+    box.title = done ? '取消完成（同步笔记）' : '标记完成（同步笔记）';
+    box.setAttribute('role', 'checkbox');
+    box.setAttribute('aria-checked', done ? 'true' : 'false');
+    box.draggable = false;
+    box.addEventListener('mousedown', function (e) { e.stopPropagation(); e.preventDefault(); });
+    box.addEventListener('dragstart', function (e) { e.preventDefault(); e.stopPropagation(); });
+    box.addEventListener('click', function (e) {
+      e.stopPropagation();
+      e.preventDefault();
+      if (ev.virtual || !ev.writable) { toast('该来源不支持直接勾选'); return; }
+      void toggleTask(ev.id);
+    });
+    return box;
+  }
+
   function makeEventNode(ev, compact, showRange) {
     var node = el('div', 'mc-event mc-src-' + ev.source + (ev.virtual ? ' mc-virtual' : '') + (ev.status === 'done' ? ' mc-done' : ''));
     decorateColor(node, ev);
     // 小尺寸场景不给来源文字标签（占宽），任务用勾选框、其他来源用色点。
     if (ev.source === 'task' || ev.source === 'daily') {
-      var box = el('span', 'mc-event-check', ev.status === 'done' ? '✓' : '');
-      box.title = '切换完成状态';
-      box.addEventListener('click', function (e) { e.stopPropagation(); void toggleTask(ev.id); });
-      node.append(box);
+      node.append(makeCheckBox(ev, 'mc-event-check'));
     } else {
       node.append(el('span', 'mc-event-dot'));
     }
@@ -1429,10 +1601,11 @@
     if (!ev || !ev.writable || !ev.raw) return;
     var s = clamp(Math.round(startMin), 0, 24 * 60 - 15);
     var e2 = clamp(Math.round(endMin), s + 5, 24 * 60);
-    var newLine = patchRaw(ev, { minutes: s, endMinutes: e2 });
-    if (!newLine || newLine === ev.raw) return;
+    var base = await baseRawOf(ev);
+    var newLine = patchRaw(ev, { minutes: s, endMinutes: e2 }, base);
+    if (!newLine || newLine === base) return;
 
-    var old = { raw: ev.raw, start: ev.start, end: ev.end, token: ev.timeToken, allDay: ev.allDay };
+    var old = { raw: base, start: ev.start, end: ev.end, token: ev.timeToken, allDay: ev.allDay };
     var token = tokenForNewTime(ev.timeToken, ev.timeKind, s, e2 - s);
     var start = dateAt(ev.date, s);
     var end = dateAt(ev.date, e2);
@@ -1477,15 +1650,7 @@
 
     var head = el('div', 'mc-block-head');
     var isTask = ev.source === 'task' || ev.source === 'daily';
-    if (isTask) {
-      var box = el('span', 'mc-block-check', ev.status === 'done' ? '✓' : '');
-      box.title = '切换完成状态';
-      box.addEventListener('click', function (e) {
-        e.stopPropagation();
-        void toggleTask(ev.id);
-      });
-      head.append(box);
-    }
+    if (isTask) head.append(makeCheckBox(ev, 'mc-block-check'));
     head.append(el('span', 'mc-block-title', ev.title));
     node.append(head);
     var timeText = ev.start
@@ -1497,18 +1662,45 @@
     }
     node.title = ev.title + '\n' + timeText
       + (ev.path ? '\n' + ev.path + (ev.line ? ':' + ev.line : '') : '')
-      + '\n单击打开源文件 · 双击切换完成 · 右键改颜色 · 拖上下边缘改时间';
+      + '\n单击打开源文件 · 双击切换完成 · 右键更多（改色 / 删除） · 拖上下边缘改时间';
+
+    // 记下按下点：只有「没怎么移动、也不在勾选框/手柄上」的点击才算“打开笔记”。
+    // 之前只靠全局时间窗兜底，拖完块再点勾选框会被一起吃进守卫里。
+    var pressInfo = null;
+    node.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      var t = e.target;
+      pressInfo = {
+        x: e.clientX, y: e.clientY,
+        onGrip: !!(t && t.closest && t.closest('.mc-block-resize,.mc-block-check'))
+      };
+    });
 
     if (ev.writable && !ev.virtual) {
       node.draggable = true;
       node.addEventListener('dragstart', function (e) {
+        // 从手柄 / 勾选框按下时不允许开始拖动整块，否则「调整边界」会变成「移动任务」
+        if ((pressInfo && pressInfo.onGrip) || node.classList.contains('mc-resizing')) {
+          e.preventDefault();
+          return;
+        }
         e.dataTransfer.setData('text/plain', ev.id);
         e.dataTransfer.effectAllowed = 'move';
         // 拖块会在松手后残留一次 click，先挡住以免打开笔记
         guardClicks(300);
       });
     }
-    node.addEventListener('click', function (e) { e.stopPropagation(); if (clicksGuarded()) return; void openEvent(ev); });
+    node.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (clicksGuarded()) return;
+      var t = e.target;
+      if (t && t.closest && t.closest('.mc-block-check,.mc-block-resize')) return;
+      var p = pressInfo;
+      pressInfo = null;
+      // 按下后移动超过 4px 视作拖拽，不再打开笔记
+      if (p && (Math.abs(e.clientX - p.x) > 4 || Math.abs(e.clientY - p.y) > 4)) return;
+      void openEvent(ev);
+    });
     node.addEventListener('dblclick', function (e) { e.stopPropagation(); if (clicksGuarded()) return; void toggleTask(ev.id); });
     node.addEventListener('contextmenu', function (e) {
       e.preventDefault();
@@ -1688,6 +1880,14 @@
     bar.append(sel);
     bar.append(btn('新建', '在当前定位日期新建日程', function () { showCreateBar(calState.container, dateKey(calState.anchor), null); }));
     bar.append(el('span', 'mc-hint', '右键任务块可改颜色'));
+    bar.append(el('span', 'mc-toolbar-gap'));
+    var closeBtn = btn('✕', '关闭日历视图（Esc）', function () {
+      if (!closeCalendarView() && ctxRef.ui && ctxRef.ui.notice) {
+        ctxRef.ui.notice('当前宿主不支持关闭视图，可按 Esc 或切回文档标签', { kind: 'error' });
+      }
+    });
+    closeBtn.classList.add('mc-close-btn');
+    bar.append(closeBtn);
     host.append(bar);
     calState.toolbar = bar;
     return function () { bar.remove(); };
@@ -1888,6 +2088,38 @@
     openPopovers.slice().forEach(function (fn) { try { fn(); } catch (_) { /* noop */ } });
     openPopovers.length = 0;
   }
+
+  // 视图是否真的占着屏幕：被文档标签页盖住时 offsetParent 为 null
+  function viewIsVisible() {
+    var c = calState.container;
+    if (!c || !c.isConnected) return false;
+    try { return c.offsetParent !== null; } catch (_) { return true; }
+  }
+
+  // 关闭日历视图。ViewSpec 声明了 toolbar 之后宿主不再渲染自己的关闭按钮，
+  // 出口必须由插件提供，否则视图只能靠切换标签页躲开。
+  function closeCalendarView() {
+    closeAllPopovers();
+    var host = calState.container;
+    if (host) {
+      var bar = host.querySelector('.mc-create-bar');
+      if (bar) bar.remove();
+    }
+    var v = calState.viewHandle;
+    try {
+      if (v && typeof v.close === 'function') { v.close(); return true; }
+    } catch (_) { /* noop */ }
+    try {
+      if (ctxRef.views && ctxRef.views.close) {
+        var act = ctxRef.views.active ? ctxRef.views.active() : null;
+        if (!act || act.kind === 'plugin') { ctxRef.views.close(); return true; }
+      }
+    } catch (_) { /* noop */ }
+    return false;
+  }
+
+  // 自己发起 openFile 时记一笔，避免「打开源笔记 → 顺带把日历关掉」两步同时触发
+  function markSelfOpen() { calState.selfOpenedAt = Date.now(); }
 
   function weekNumber(d) {
     var target = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
@@ -2355,6 +2587,8 @@
 .mc-root .toolbar-button:hover,.mc-color-menu .toolbar-button:hover{background:var(--mc-hover);border-color:var(--primary-color,var(--mc-line-strong));}
 .mc-root .toolbar-button:active,.mc-color-menu .toolbar-button:active{transform:translateY(1px);}
 .mc-hint{font-size:.74em;opacity:.45;margin-left:2px;align-self:center;}
+.mc-toolbar-gap{flex:1 1 auto;}
+.mc-close-btn{font-size:.9em;padding:4px 9px;}
 .mc-view-select{
   font:inherit;font-size:.86em;min-height:28px;padding:3px 8px;cursor:pointer;
   border:1px solid var(--mc-line-strong);border-radius:8px;
@@ -2431,11 +2665,12 @@
 }
 .mc-event:hover{background:rgba(var(--mc-rgb,127,127,127),.32);}
 .mc-event-check{
-  flex:none;width:11px;height:11px;border-radius:3px;
+  position:relative;flex:none;width:13px;height:13px;border-radius:3px;cursor:pointer;
   border:1.5px solid rgba(var(--mc-rgb,127,127,127),.75);
   display:inline-flex;align-items:center;justify-content:center;
   font-size:8px;line-height:1;color:#fff;
 }
+.mc-event-check::after{content:'';position:absolute;inset:-3px;}
 .mc-event-check:hover{background:rgba(var(--mc-rgb,127,127,127),.3);}
 .mc-done .mc-event-check{background:rgba(var(--mc-rgb,127,127,127),.9);}
 .mc-event-dot{flex:none;width:6px;height:6px;border-radius:50%;background:rgba(var(--mc-rgb,127,127,127),.95);}
@@ -2539,12 +2774,12 @@
 .mc-block-tiny .mc-block-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .mc-block-tiny .mc-block-time{display:block;flex:none;font-size:.66em;opacity:.65;}
 .mc-block-tiny .mc-block-sub{display:none;}
-.mc-block-tiny .mc-block-check{width:10px;height:10px;margin-top:0;border-radius:3px;font-size:8px;}
+.mc-block-tiny .mc-block-check{width:12px;height:12px;margin-top:0;border-radius:3px;font-size:9px;}
 .mc-block.mc-block-narrow{padding:3px 4px 3px 8px;gap:1px;}
 .mc-block-narrow .mc-block-head{font-size:.76em;gap:4px;}
 .mc-block-narrow .mc-block-title{-webkit-line-clamp:3;}
 .mc-block-narrow .mc-block-time{font-size:.66em;}
-.mc-block-narrow .mc-block-check{width:10px;height:10px;border-radius:3px;font-size:8px;}
+.mc-block-narrow .mc-block-check{width:12px;height:12px;border-radius:3px;font-size:9px;}
 /* 又矮又窄时优先保住标题，时间交给悬停提示 */
 .mc-block-tiny.mc-block-narrow .mc-block-time{display:none;}
 .mc-block.mc-block-compact{padding:2px 6px 2px 9px;gap:1px;}
@@ -2556,11 +2791,13 @@
 .mc-block-time{font-size:.72em;opacity:.66;font-variant-numeric:tabular-nums;letter-spacing:.2px;}
 .mc-block-sub{font-size:.68em;opacity:.58;}
 .mc-block-check{
-  flex:none;width:12px;height:12px;margin-top:2px;border-radius:4px;
+  flex:none;width:14px;height:14px;margin-top:1px;border-radius:4px;
   border:1.5px solid rgba(var(--mc-rgb,96,165,250),.7);
   display:inline-flex;align-items:center;justify-content:center;
-  font-size:9px;line-height:1;color:#fff;
+  font-size:10px;line-height:1;color:#fff;cursor:pointer;
+  transition:background .12s ease,transform .1s ease;
 }
+.mc-block-check::after{content:'';position:absolute;inset:-3px;}
 .mc-block-check:hover{background:rgba(var(--mc-rgb,96,165,250),.28);}
 .mc-block.mc-done .mc-block-check{background:rgba(var(--mc-rgb,96,165,250),.9);}
 .mc-block.mc-done .mc-block-title{text-decoration:line-through;}
@@ -2582,6 +2819,12 @@
 .mc-swatch.mc-swatch-on{border-color:var(--text-color,#666);}
 .mc-swatch.mc-swatch-auto{outline:1px dashed rgba(127,127,127,.65);outline-offset:2px;}
 .mc-color-reset{margin-top:9px;width:100%;display:block;}
+.mc-menu-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;padding-top:9px;border-top:1px solid var(--mc-line);}
+.mc-menu-actions .toolbar-button{flex:1 1 auto;min-width:78px;text-align:center;}
+.mc-color-menu .mc-danger,
+.mc-color-menu .mc-danger:hover{
+  border-color:#ef4444;color:#ef4444;background:rgba(239,68,68,.12);font-weight:600;
+}
 
 /* now line */
 .mc-now-line{position:absolute;left:0;right:0;height:2px;z-index:1;border-radius:2px;background:var(--error-color,#f43f5e);}
@@ -2691,6 +2934,8 @@
       ctxRef = ctx;
       settings = Object.assign({}, DEFAULTS, (await ctx.settings.get()) || {});
       settings.hiddenSources = settings.hiddenSources || {};
+      // 头部数据源勾选以 calState 为准（会话级，不写盘），激活时继承已存的偏好
+      calState.hiddenSources = Object.assign({}, settings.hiddenSources);
       parserSettings = settings;
 
       installCss();
@@ -2721,6 +2966,7 @@
           { key: 'blockOpacity', label: '块颜色浓度（%）', type: 'number', min: 8, max: 60 },
           { key: 'laneGap', label: '重叠任务间距（px）', type: 'number', min: 0, max: 14 },
           { key: 'scrollAfterCreate', label: '创建后定位到新任务', type: 'boolean' },
+          { key: 'yieldOnNoteOpen', label: '打开笔记时收起日历视图', type: 'boolean' },
           { key: 'previewRecurring', label: '预览重复任务', type: 'boolean' },
           { key: 'sourceTasks', label: '数据来源：任务行', type: 'boolean' },
           { key: 'sourceDaily', label: '数据来源：日记时间块', type: 'boolean' },
@@ -2738,8 +2984,9 @@
           name: '日历与任务',
           icon: 'calendar-days',
           toolbar: buildToolbar,
-          render(container) {
+          render(container, view) {
             calState.container = container;
+            calState.viewHandle = view || null;
             container.classList.add('mc-root');
             applyFont(container);
             void calendarApi.refresh();
@@ -2750,6 +2997,9 @@
                 var box = list && list[0] && list[0].contentRect;
                 var w = box ? Math.round(box.width) : container.clientWidth;
                 var h = box ? Math.round(box.height) : container.clientHeight;
+                // 被文档标签页盖住时尺寸归零，静默跳过并把基线清零，
+                // 否则切回来会按 0 高度算出行高下限，布局是压扁的
+                if (!w || !h) { lastW = 0; lastH = 0; return; }
                 if (Math.abs(w - lastW) < 3 && Math.abs(h - lastH) < 3) return;
                 lastW = w; lastH = h;
                 if (roTimer) clearTimeout(roTimer);
@@ -2764,6 +3014,7 @@
               if (roTimer) { clearTimeout(roTimer); roTimer = 0; }
               if (ro) { try { ro.disconnect(); } catch (_) { /* noop */ } }
               closeAllPopovers();
+              calState.viewHandle = null;
               calState.container = null;
             };
           },
@@ -2827,6 +3078,7 @@
           var a = calState.anchor;
           var path = await ctxRef.daily.path(new Date(a.getFullYear(), a.getMonth(), a.getDate(), 12));
           if (!path) return;
+          markSelfOpen();
           if (ctxRef.openFile) await ctxRef.openFile(path, { newTab: true });
           else ctxRef.ui.notice('当前宿主不支持打开文件', { kind: 'error' });
         } });
@@ -2856,6 +3108,46 @@
         }));
       }
       if (ctx.theme && ctx.theme.onChange) addCleanup(ctx.theme.onChange(function () { refreshAll(); }));
+
+      // —— 视图让位：日历占着主区域时点日记/笔记，必须把位置交还给编辑器 ——
+      function yieldToNote() {
+        if (settings.yieldOnNoteOpen === false) return;
+        if (!viewIsVisible()) return;
+        if (Date.now() - (calState.selfOpenedAt || 0) < 1500) return;
+        closeCalendarView();
+      }
+      if (ctx.active && ctx.active.onPathChange) {
+        addCleanup(ctx.active.onPathChange(function (p) { if (p) yieldToNote(); }));
+      }
+      // 视图从文档切回来时补一次重绘；被盖住时清掉浮层，避免残留在编辑器上方
+      if (ctx.views && ctx.views.onChange) {
+        addCleanup(ctx.views.onChange(function () {
+          setTimeout(function () {
+            if (!calState.container) return;
+            if (viewIsVisible()) { drawCalendar(); }
+            else { closeAllPopovers(); }
+          }, 40);
+        }));
+      }
+      function onViewVisible() {
+        if (calState.container && viewIsVisible()) drawCalendar();
+      }
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('morz:plugin-view-visible', onViewVisible);
+        addCleanup(function () { window.removeEventListener('morz:plugin-view-visible', onViewVisible); });
+        // Esc：先关浮层，再关创建栏，最后才关视图，逐级退出
+        var onEsc = function (e) {
+          if (e.key !== 'Escape' && e.keyCode !== 27) return;
+          if (!viewIsVisible()) return;
+          if (openPopovers.length) { closeAllPopovers(); e.preventDefault(); return; }
+          var bar = calState.container.querySelector('.mc-create-bar');
+          if (bar) { bar.remove(); e.preventDefault(); return; }
+          if (closeCalendarView()) e.preventDefault();
+        };
+        window.addEventListener('keydown', onEsc, true);
+        addCleanup(function () { window.removeEventListener('keydown', onEsc, true); });
+      }
+
       if (ctx.timers && ctx.timers.setInterval) {
         addCleanup(ctx.timers.setInterval(function () { panelApi.refresh(); }, 60000));
       }
