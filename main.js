@@ -750,6 +750,25 @@
   var panelState = { date: new Date(), el: null };
   var calendarApi = null, panelApi = null, statusHandle = null;
   var cleanups = [];
+  // 月视图「+N」浮层的关闭函数集合：重绘前统一关掉，避免残留节点与监听
+  var openPopovers = [];
+  // 月格连点判定：第一次点击建创建栏，第二次在 320ms 内落回同格则转入日视图
+  var lastCellClick = null;
+
+  function syncViewSelect() {
+    var bar = calState.toolbar;
+    var sel = bar && bar.querySelector ? bar.querySelector('.mc-view-select') : null;
+    if (sel) sel.value = calState.view;
+  }
+
+  // 月历里一格塞不下的任务，双击进日视图能完整展开
+  function openDayView(cellDate) {
+    calState.view = 'day';
+    calState.anchor = new Date(cellDate.getFullYear(), cellDate.getMonth(), cellDate.getDate(), 12);
+    calState.scrollToToday = false;
+    syncViewSelect();
+    void calendarApi.refresh();
+  }
 
   // 拖拽/缩放结束后浏览器仍会按 mousedown→mouseup 的共同祖先补发一次 click，
   // 那个 click 会命中块本身，导致“改完时间顺手打开了笔记”。用时间窗吃掉这次点击。
@@ -1534,7 +1553,8 @@
     });
     return items.map(function (it) {
       var top = (it.s - startHour * 60) / 60 * rowH;
-      var height = Math.max(22, (it.e - it.s) / 60 * rowH - 2);
+      // 下限 16px 而不是 22px：行高被压到 30px 左右时，22px 会让相邻半小时块互相压住
+      var height = Math.max(16, (it.e - it.s) / 60 * rowH - 2);
       return { ev: it.ev, top: top, height: height, lane: it.lane || 0, lanes: it.lanes || 1 };
     });
   }
@@ -1697,7 +1717,7 @@
       var wd = (ws + idx) % 7;
       grid.append(el('div', 'mc-dow' + (wd === 0 || wd === 6 ? ' mc-weekend' : ''), n));
     });
-    var maxEvents = settings.density === 'compact' ? 5 : 3;
+    var cells = [];
     var d = range[0];
     var todayKey = dateKey(new Date());
     for (var k = 0; k < 42; k++) {
@@ -1713,18 +1733,29 @@
         cell.setAttribute('data-date', key);
         var top = el('div', 'mc-cell-top');
         top.append(el('span', 'mc-daynum', cellDate.getDate()));
+        // 农历与日期同行：单独占一行会吃掉一格近 1/6 的高度，任务就少显示一条
+        if (settings.showLunar) top.append(el('span', 'mc-lunar mc-lunar-inline', lunarLabel(cellDate)));
         if (settings.showWeekNumbers) top.append(el('span', 'mc-weeknum', 'W' + weekNumber(cellDate)));
         cell.append(top);
-        if (settings.showLunar) cell.append(el('div', 'mc-lunar', lunarLabel(cellDate)));
         if (settings.showHolidays) {
           var fn = festivalNames(cellDate, settings.holidayPack);
           if (fn.length) cell.append(el('div', 'mc-festival', fn.join(' · ')));
         }
-        var events = visibleEvents(key);
-        for (var j = 0; j < Math.min(events.length, maxEvents); j++) cell.append(makeEventNode(events[j], true));
-        if (events.length > maxEvents) cell.append(el('div', 'mc-more', '+' + (events.length - maxEvents)));
+        cell.__date = cellDate;
+        cell.__events = visibleEvents(key);
         cell.addEventListener('click', function (e) {
-          if (e.target === this) showCreateBar(host, key, null);
+          // 只有点格子空白才新建；点到任务块或「+N」不触发
+          if (e.target !== this) return;
+          var now = Date.now();
+          // 同一格 320ms 内连点两下＝进入该日视图。不用原生 dblclick：
+          // 第一次点击弹出的创建栏会抢走焦点，原生 dblclick 常被打断。
+          if (lastCellClick && lastCellClick.key === key && now - lastCellClick.t < 320) {
+            lastCellClick = null;
+            openDayView(cellDate);
+            return;
+          }
+          lastCellClick = { key: key, t: now };
+          showCreateBar(host, key, null);
         });
         cell.addEventListener('dragover', function (e) { e.preventDefault(); });
         cell.addEventListener('drop', function (e) {
@@ -1732,11 +1763,130 @@
           var id = e.dataTransfer.getData('text/plain');
           if (id) void reschedule(id, key, null);
         });
+        cells.push(cell);
         grid.append(cell);
       })(d);
       d = addDays(d, 1);
     }
     host.append(grid);
+
+    // 第二遍填充：网格已布局，按每格实测可用高度决定能放几条（原先固定 3/5 条，
+    // 格子被拉高时浪费空间、被压矮时又溢出）。
+    var chipH = 24;
+    var probeCell = null;
+    for (var pi = 0; pi < cells.length; pi++) {
+      if (cells[pi].__events.length) { probeCell = cells[pi]; break; }
+    }
+    if (probeCell) {
+      // 量真实胶囊高度（含 margin），字号改成自定义后条数自动跟着变
+      var probe = makeEventNode(probeCell.__events[0], true);
+      probe.style.visibility = 'hidden';
+      probe.style.position = 'absolute';
+      probe.style.left = '0';
+      probeCell.append(probe);
+      var mt = 4;
+      try { mt = parseFloat(window.getComputedStyle(probe).marginTop) || 0; } catch (_) { mt = 4; }
+      chipH = (probe.offsetHeight || 18) + mt;
+      probeCell.removeChild(probe);
+    }
+    var MORE_H = 17;
+    cells.forEach(function (cell) {
+      var events = cell.__events;
+      var last = cell.lastElementChild;
+      var metaBottom = last ? last.offsetTop + last.offsetHeight : 8;
+      var availH = cell.clientHeight - metaBottom - 2;
+      var slots = Math.max(1, Math.floor((availH + 2) / chipH));
+      var shown = Math.min(slots, events.length);
+      // 「+N」本身要占一行，空间不够时让出一条任务
+      while (shown > 1 && events.length > shown && availH - shown * chipH < MORE_H) shown -= 1;
+      for (var j = 0; j < shown; j++) cell.append(makeEventNode(events[j], true));
+      if (events.length > shown) {
+        var more = el('div', 'mc-more', '+' + (events.length - shown));
+        more.title = '查看当天全部 ' + events.length + ' 项 · 双击格子空白进入日视图';
+        attachMorePopover(host, more, cell, events);
+        cell.append(more);
+      }
+    });
+  }
+
+  // 「+N」浮层：悬停或单击展开当天全部任务，点条目直接跳到源文件；不占用格子高度
+  function attachMorePopover(host, anchor, cell, events) {
+    var pop = null;
+    var hideTimer = 0;
+    var onDocDown = null;
+
+    function onKey(e) { if (e.key === 'Escape') close(); }
+
+    function place() {
+      if (!pop) return;
+      var ar = anchor.getBoundingClientRect();
+      var hr = host.getBoundingClientRect();
+      var pw = pop.offsetWidth || 200;
+      var ph = pop.offsetHeight || 160;
+      var left = ar.left - hr.left + host.scrollLeft - 8;
+      var maxLeft = host.clientWidth - pw - 8;
+      if (left > maxLeft) left = Math.max(8, maxLeft);
+      if (left < 8) left = 8;
+      var top = ar.bottom - hr.top + host.scrollTop + 4;
+      if (top + ph > host.clientHeight - 6) {
+        top = ar.top - hr.top + host.scrollTop - ph - 4;
+        if (top < 4) top = Math.max(4, host.clientHeight - ph - 6);
+      }
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
+    }
+
+    function close() {
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+      if (onDocDown) { document.removeEventListener('mousedown', onDocDown, true); onDocDown = null; }
+      document.removeEventListener('keydown', onKey, true);
+      if (pop && pop.parentElement) pop.parentElement.removeChild(pop);
+      pop = null;
+      var idx = openPopovers.indexOf(close);
+      if (idx >= 0) openPopovers.splice(idx, 1);
+    }
+
+    function scheduleClose() {
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(close, 180);
+    }
+
+    function open() {
+      if (pop) return;
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+      var dt = cell.__date;
+      pop = el('div', 'mc-more-pop');
+      pop.append(el('div', 'mc-more-pop-head',
+        (dt.getMonth() + 1) + '月' + dt.getDate() + '日 · 共 ' + events.length + ' 项'));
+      events.forEach(function (ev) { pop.append(makeEventNode(ev, true)); });
+      pop.addEventListener('mouseenter', function () {
+        if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+      });
+      pop.addEventListener('mouseleave', scheduleClose);
+      // 点条目会打开笔记，浮层使命结束
+      pop.addEventListener('click', function (e) { e.stopPropagation(); setTimeout(close, 0); });
+      host.appendChild(pop);
+      place();
+      onDocDown = function (e) {
+        if (pop && (pop.contains(e.target) || anchor.contains(e.target))) return;
+        close();
+      };
+      document.addEventListener('mousedown', onDocDown, true);
+      document.addEventListener('keydown', onKey, true);
+      openPopovers.push(close);
+    }
+
+    anchor.addEventListener('mouseenter', open);
+    anchor.addEventListener('mouseleave', scheduleClose);
+    anchor.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (pop) close(); else open();
+    });
+  }
+
+  function closeAllPopovers() {
+    openPopovers.slice().forEach(function (fn) { try { fn(); } catch (_) { /* noop */ } });
+    openPopovers.length = 0;
   }
 
   function weekNumber(d) {
@@ -1746,10 +1896,30 @@
     return Math.ceil((((target - yearStart) / 86400000) + 1) / 7);
   }
 
+  // 时间轴行高：按容器可用高度均分（日/3日/周视图共用），让一屏内尽量不出现纵向滚动条。
+  function measureRowHeight(host, rows, grid) {
+    var h = 0;
+    try { h = host.clientHeight || 0; } catch (_) { /* noop */ }
+    if (!h) {
+      try { h = (host.parentElement && host.parentElement.clientHeight) || 0; } catch (_) { /* noop */ }
+    }
+    if (!h || h < 160) return 46;
+    var used = 0;
+    for (var i = 0; i < host.children.length; i++) {
+      var c = host.children[i];
+      // 时间网格自己是被 flex 撑满的容器，算进去会把可用空间吃掉
+      if (c === grid) continue;
+      used += c.offsetHeight || 0;
+    }
+    if (grid && grid.firstElementChild) used += grid.firstElementChild.offsetHeight || 0;
+    var avail = h - used - 10;
+    // 窗户很矮时优先压缩行高而不是出滚动条；20px 是小时刻度的下限
+    return clamp(Math.floor(avail / Math.max(1, rows)), 20, 72);
+  }
+
   function renderTimeGrid(host, range) {
     var startHour = clamp(settings.dayStartHour || 7, 0, 22);
     var endHour = clamp(settings.dayEndHour || 22, startHour + 1, 24);
-    var rowH = 46;
     var days = [];
     for (var d = new Date(range[0].getTime()); d <= range[1]; d = addDays(d, 1)) days.push(new Date(d.getTime()));
     // 用于判断分栏是否过窄：拿不到宽度时按 900px 估算
@@ -1770,6 +1940,10 @@
       head.append(h);
     });
     grid.append(head);
+    // 先挂上表头再量高度：此刻容器里只有头部与表头，剩下的就是时间轴的可用空间
+    host.append(grid);
+    var rowH = measureRowHeight(host, endHour - startHour, grid);
+    grid.style.setProperty('--mc-row-h', rowH + 'px');
     var body = el('div', 'mc-time-body');
     var gutter = el('div', 'mc-time-gutter');
     // 刻度标签与小时行一一对应（每行标注起始时间），不再多出 endHour 标签撑高容器。
@@ -1881,7 +2055,8 @@
       body.append(col);
     });
     grid.append(body);
-    host.append(grid);
+    // 表头阶段已挂到容器，这里只补一次（避免把网格挪到创建栏之后）
+    if (!grid.isConnected) host.append(grid);
   }
 
   function renderAgenda(host, range, asList) {
@@ -2001,6 +2176,7 @@
   function drawCalendar() {
     var host = calState.container;
     if (!host) return;
+    closeAllPopovers();
     var keepScroll = captureScroll();
     host.replaceChildren();
     applySurface(host);
@@ -2156,9 +2332,13 @@
   font:inherit;
   font-size:var(--mc-font-size,var(--write-font-size,16px));
   color:var(--text-color,inherit);
-  padding:0 8px 28px;
+  /* 视图容器必须撑满：高度交给 flex 分配，避免月历/时间轴下方留大片空白 */
+  display:flex;flex-direction:column;
+  height:100%;min-height:0;position:relative;box-sizing:border-box;
+  padding:0 8px 8px;
   -webkit-font-smoothing:antialiased;
 }
+.mc-root>.mc-head,.mc-root>.mc-toolbar{flex:none;}
 .mc-root *{box-sizing:border-box;}
 .mc-root ::-webkit-scrollbar{width:9px;height:9px;}
 .mc-root ::-webkit-scrollbar-thumb{background:rgba(127,127,127,.34);border-radius:999px;}
@@ -2193,11 +2373,14 @@
 /* month grid */
 .mc-month{
   display:grid;grid-template-columns:repeat(7,minmax(0,1fr));
+  /* 六行均分剩余高度；min-height 兜住窗口很矮的情况，防止格子被压扁到不可用 */
+  grid-template-rows:auto repeat(6,minmax(0,1fr));
+  flex:1 1 auto;min-height:396px;
   gap:1px;background:var(--mc-line-strong);
   border:1px solid var(--mc-line-strong);border-radius:var(--mc-radius);overflow:hidden;
 }
 .mc-dow{padding:7px 4px;text-align:center;font-weight:600;font-size:.8em;letter-spacing:.5px;opacity:.7;background:var(--mc-surface,transparent);}
-.mc-cell{position:relative;min-height:104px;padding:6px 6px 5px;overflow:hidden;background:var(--mc-surface,#fff);cursor:pointer;transition:background .12s ease;}
+.mc-cell{position:relative;min-height:0;padding:6px 6px 5px;overflow:hidden;background:var(--mc-surface,#fff);cursor:pointer;transition:background .12s ease;}
 .mc-cell:hover{background:linear-gradient(var(--mc-hover),var(--mc-hover)),var(--mc-surface,#fff);}
 /* 月历网格靠父级背景画线，格子一旦透明就会露出灰底 —— 底色必须不透明，只叠极淡色相 */
 .mc-dow.mc-weekend{opacity:.42;}
@@ -2207,21 +2390,41 @@
 .mc-cell.mc-out .mc-festival{opacity:.5;}
 .mc-cell.mc-out .mc-event{opacity:.72;}
 .mc-cell.mc-today{background:linear-gradient(rgba(96,165,250,.11),rgba(96,165,250,.11)),var(--mc-surface,#fff);box-shadow:inset 0 0 0 2px rgba(96,165,250,.55);}
-.mc-cell-top{display:flex;justify-content:space-between;align-items:center;font-size:.85em;}
-.mc-daynum{font-weight:600;font-variant-numeric:tabular-nums;}
+.mc-cell-top{display:flex;gap:5px;justify-content:space-between;align-items:center;font-size:.85em;}
+.mc-daynum{font-weight:600;font-variant-numeric:tabular-nums;flex:none;}
+/* 行内农历：跟在日期后面，超长省略，不与任务条抢高度 */
+.mc-lunar-inline{
+  flex:1 1 auto;min-width:0;text-align:left;font-size:.88em;line-height:1.2;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 .mc-today .mc-daynum{
   display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;
   border-radius:999px;background:var(--primary-color,#60a5fa);color:#fff;font-weight:700;
 }
-.mc-weeknum{opacity:.5;font-size:.9em;}
+.mc-weeknum{opacity:.5;font-size:.9em;flex:none;margin-left:auto;}
 .mc-lunar{font-size:.75em;opacity:.66;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .mc-festival{font-size:.75em;color:var(--primary-color,inherit);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.mc-more{font-size:.72em;opacity:.65;margin-top:3px;padding-left:2px;}
+.mc-more{
+  font-size:.72em;opacity:.72;margin-top:3px;padding:0 5px;border-radius:5px;
+  display:inline-block;cursor:pointer;font-variant-numeric:tabular-nums;line-height:1.5;
+  transition:background .12s ease,color .12s ease;
+}
+.mc-more::after{content:' ▾';opacity:.6;}
+.mc-more:hover{opacity:1;background:var(--mc-hover);color:var(--primary-color,inherit);}
+/* 当天全部任务浮层：挂在视图容器内（绝对定位），重绘时随容器一起清掉 */
+.mc-more-pop{
+  position:absolute;z-index:30;min-width:190px;max-width:300px;max-height:56vh;overflow:auto;
+  padding:8px;border-radius:10px;border:1px solid var(--mc-line-strong);
+  background:var(--mc-surface,#fff);color:var(--text-color,inherit);
+  box-shadow:0 12px 30px rgba(0,0,0,.18);
+}
+.mc-more-pop-head{font-size:.72em;opacity:.6;margin:0 0 6px 2px;font-variant-numeric:tabular-nums;}
+.mc-more-pop .mc-event{margin-top:3px;white-space:normal;}
 
 /* event chips (month / agenda / list / all-day) */
 .mc-event{
-  display:flex;gap:4px;align-items:center;margin-top:4px;padding:2px 6px 2px 7px;border-radius:6px;
-  font-size:.78em;line-height:1.45;cursor:pointer;overflow:hidden;white-space:nowrap;
+  display:flex;gap:4px;align-items:center;margin-top:3px;padding:1px 6px 1px 7px;border-radius:6px;
+  font-size:.78em;line-height:1.4;cursor:pointer;overflow:hidden;white-space:nowrap;
   background:rgba(var(--mc-rgb,127,127,127),.18);
   box-shadow:inset 3px 0 0 rgba(var(--mc-rgb,127,127,127),.9);
   transition:background .14s ease;
@@ -2246,9 +2449,12 @@
 /* create bar & inputs */
 .mc-create-bar{
   display:flex;flex-wrap:wrap;gap:6px;align-items:center;
-  margin:8px 0;padding:8px;border-radius:10px;
-  border:1px solid var(--mc-line-strong);background:var(--mc-soft);
-  box-shadow:0 8px 24px rgba(0,0,0,.10);
+  /* 浮在视图底部而不是插进流里：插入文档流会把日历顶下去，
+     用户刚点的格子会在鼠标下移走，连点判定和视觉都跟着乱 */
+  position:absolute;left:10px;right:10px;bottom:8px;z-index:25;margin:0;
+  padding:8px;border-radius:10px;
+  border:1px solid var(--mc-line-strong);background:var(--mc-surface,#fff);
+  box-shadow:0 12px 32px rgba(0,0,0,.22);
 }
 .mc-input{
   font:inherit;font-size:.86em;flex:1;min-width:90px;padding:5px 8px;
@@ -2260,7 +2466,8 @@
 .mc-time-input{flex:0 0 100px;}
 
 /* time grid */
-.mc-time-grid{background:var(--mc-surface,transparent);}
+/* 行高由 JS 按可用高度算出并写进 --mc-row-h，尽量不出现纵向滚动条 */
+.mc-time-grid{background:var(--mc-surface,transparent);display:flex;flex-direction:column;flex:1 1 auto;min-height:0;}
 .mc-time-head{
   display:flex;position:sticky;top:0;z-index:5;
   background:var(--mc-surface,transparent);border-bottom:1px solid var(--mc-line-strong);
@@ -2274,15 +2481,15 @@
 /* 周末仅在时间网格里给极淡底色，月历表头靠文字淡化区分 */
 .mc-time-col.mc-weekend{background-color:rgba(127,127,127,.022);}
 .mc-time-dayhead.mc-weekend .mc-time-dayhead-name{opacity:.66;}
-.mc-time-body{display:flex;position:relative;overflow:visible;}
-.mc-hour-label{height:46px;display:flex;align-items:flex-start;justify-content:flex-end;padding-right:8px;font-size:.72em;opacity:.5;font-variant-numeric:tabular-nums;}
+.mc-time-body{display:flex;position:relative;overflow:visible;flex:1 1 auto;min-height:0;}
+.mc-hour-label{height:var(--mc-row-h,46px);display:flex;align-items:flex-start;justify-content:flex-end;padding-right:8px;font-size:.72em;opacity:.5;font-variant-numeric:tabular-nums;}
 .mc-time-col{
   flex:1;min-width:0;position:relative;border-left:1px solid var(--mc-line);
   background-image:linear-gradient(to bottom,var(--mc-line) 1px,transparent 1px);
-  background-size:100% 46px;
+  background-size:100% var(--mc-row-h,46px);
 }
 .mc-time-col-today{background-color:rgba(96,165,250,.05);}
-.mc-hour-row{height:46px;}
+.mc-hour-row{height:var(--mc-row-h,46px);}
 /* 轨道左右各让出可点击空白：块贴边会让人点不到空白格，无法新建 */
 .mc-lane-track{position:absolute;left:4px;right:12px;top:0;pointer-events:none;}
 .mc-lane-track .mc-block{pointer-events:auto;}
@@ -2328,7 +2535,7 @@
 }
 .mc-block.mc-done{opacity:.62;}
 .mc-block.mc-block-tiny{flex-direction:row;align-items:center;gap:5px;padding:0 5px 0 8px;}
-.mc-block-tiny .mc-block-head{font-size:.78em;font-weight:600;flex:1;min-width:0;}
+.mc-block-tiny .mc-block-head{font-size:.74em;font-weight:600;flex:1;min-width:0;line-height:1.15;}
 .mc-block-tiny .mc-block-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .mc-block-tiny .mc-block-time{display:block;flex:none;font-size:.66em;opacity:.65;}
 .mc-block-tiny .mc-block-sub{display:none;}
@@ -2408,7 +2615,7 @@
 }
 
 /* day planner panel */
-.mc-panel{padding:0 4px 16px;}
+.mc-panel{padding:0 4px 16px;display:block;height:auto;}
 .mc-panel-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;}
 .mc-panel-title{flex:1;text-align:center;font-weight:650;font-size:.92em;}
 .mc-panel-lunar{margin-bottom:6px;}
@@ -2536,7 +2743,29 @@
             container.classList.add('mc-root');
             applyFont(container);
             void calendarApi.refresh();
-            return function () { calState.container = null; };
+            // 面板改宽高后重算行高与格子条数；尺寸没实质变化就不重绘，避免观察者自激循环
+            var ro = null, roTimer = 0, lastW = 0, lastH = 0;
+            if (typeof ResizeObserver === 'function') {
+              ro = new ResizeObserver(function (list) {
+                var box = list && list[0] && list[0].contentRect;
+                var w = box ? Math.round(box.width) : container.clientWidth;
+                var h = box ? Math.round(box.height) : container.clientHeight;
+                if (Math.abs(w - lastW) < 3 && Math.abs(h - lastH) < 3) return;
+                lastW = w; lastH = h;
+                if (roTimer) clearTimeout(roTimer);
+                roTimer = setTimeout(function () {
+                  roTimer = 0;
+                  if (container.isConnected) drawCalendar();
+                }, 140);
+              });
+              ro.observe(container);
+            }
+            return function () {
+              if (roTimer) { clearTimeout(roTimer); roTimer = 0; }
+              if (ro) { try { ro.disconnect(); } catch (_) { /* noop */ } }
+              closeAllPopovers();
+              calState.container = null;
+            };
           },
           canGoBack: function () { return false; },
           onBack: function () { return false; }
