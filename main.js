@@ -40,8 +40,59 @@
     sourceDaily: true,
     sourceFrontmatter: true,
     sourceIcs: true,
-    sourceFestivals: true
+    sourceFestivals: true,
+    // ICS 订阅源：逐行列出库内 .ics 路径，默认空 = 一个都不加载；icsAutoScan 打开则回到「扫全库」
+    icsSources: '',
+    icsAutoScan: false
   };
+
+  // 周期笔记（周 / 月 / 季 / 年）：每类一套路径与模板，其中的无日期任务按锚点落到具体一天
+  var PERIOD_TYPES = ['week', 'month', 'quarter', 'year'];
+  var PERIOD_ORDER = ['year', 'quarter', 'month', 'week'];
+  var PERIOD_RANK = { year: 0, quarter: 1, month: 2, week: 3 };
+  var PERIOD_DEFAULTS = {
+    week: { on: true, path: '日记/周记/{YYYY}/W{WW}.md', title: '# {YYYY} 年第 {WW} 周', color: 'blue' },
+    month: { on: false, path: '日记/月记/{YYYY}/{MM}.md', title: '# {YYYY} 年 {MM} 月', color: 'violet' },
+    quarter: { on: false, path: '日记/季记/{YYYY}/Q{Q}.md', title: '# {YYYY} 年 Q{Q}', color: 'teal' },
+    year: { on: false, path: '日记/年记/{YYYY}.md', title: '# {YYYY} 年', color: 'amber' }
+  };
+  var PERIOD_LABELS = {
+    week: ['周记', 'Weekly note'],
+    month: ['月记', 'Monthly note'],
+    quarter: ['季记', 'Quarterly note'],
+    year: ['年记', 'Yearly note']
+  };
+  var periodGate = { at: 0, start: 0, end: 0 };
+
+  // 设置页：宿主 schema 不能分组，横向标签与分组表都由插件自己维护
+  var PERIOD_BY_CAP = { Week: 'week', Month: 'month', Quarter: 'quarter', Year: 'year' };
+  var SET_TABS = [
+    { id: 'basic', label: ['基础', 'General'] },
+    { id: 'look', label: ['外观', 'Appearance'] },
+    { id: 'view', label: ['视图', 'Views'] },
+    { id: 'period', label: ['周期笔记', 'Periodic notes'] },
+    { id: 'source', label: ['数据源', 'Sources'] }
+  ];
+  function periodSettingKeys() {
+    var out = [];
+    PERIOD_TYPES.forEach(function (t) {
+      var pn = pcap(t);
+      ['On', 'Path', 'Template', 'Title', 'Color'].forEach(function (f) { out.push('period' + pn + f); });
+    });
+    out.push('periodAnchor');
+    return out;
+  }
+  var SET_GROUP_KEYS = {
+    basic: ['language', 'defaultView', 'weekStart', 'density', 'fontMode', 'customFontSize'],
+    look: ['colorMode', 'accentColor', 'showLunar', 'showHolidays', 'holidayPack', 'blockOpacity', 'laneGap'],
+    view: ['periodAxis', 'dayStartHour', 'dayEndHour', 'snapMinutes', 'defaultDuration', 'showCompleted',
+      'hiddenStatuses', 'dateField', 'strictDate', 'writeFormat', 'previewRecurring', 'scrollAfterCreate', 'yieldOnNoteOpen'],
+    period: null,
+    source: ['sourceTasks', 'sourceDaily', 'sourceFrontmatter', 'sourceIcs', 'icsSources', 'icsAutoScan', 'sourceFestivals']
+  };
+  SET_GROUP_KEYS.period = periodSettingKeys();
+  // 宿主内联表单只保留这三项：完整设置在插件视图里
+  var HOST_SCHEMA_KEYS = ['language', 'defaultView', 'weekStart'];
 
   // 界面文案一律经 T()/L() 取，不要在渲染代码里直接写死中文
   var SOURCE_LABELS = {
@@ -255,7 +306,11 @@
   // Lucide 图标的 path 数据（内联 SVG，不引外部文件、不拼字符串执行）
   var LUCIDE = {
     check: ['M20 6 9 17l-5-5'],
-    x: ['M18 6 6 18', 'm6 6 12 12']
+    x: ['M18 6 6 18', 'm6 6 12 12'],
+    // 笔记本：周节下半的图标，形状必须一眼看出是「文件 / 笔记」而不是复选框
+    notebook: ['M14 3v4a1 1 0 0 0 1 1h4', 'M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z', 'M9 13h6', 'M9 17h4'],
+    // 滑杆：设置入口。比齿轮在小字号下更清楚，也不会被误认成系统图标
+    settings: ['M21 4h-7', 'M10 4H3', 'M21 12h-9', 'M8 12H3', 'M21 20h-5', 'M12 20H3', 'M14 2v4', 'M8 10v4', 'M16 18v4']
   };
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -637,15 +692,16 @@
     if (s === '正') n = 1;
     else if (s === '冬') n = 11;
     else if (s === '腊') n = 12;
+    // 十、十一、十二 走「十X」分支：早先按「首位×10+次位」算，十一会拼成 101
+    else if (/^十[一二]$/.test(s)) n = 10 + (CN_DIGITS[s[1]] || 0);
     else if (s.length === 1) n = CN_DIGITS[s] || 0;
-    else if (s.length === 2) n = (CN_DIGITS[s[0]] || 0) * 10 + (CN_DIGITS[s[1]] || 0);
-    else n = parseInt(s, 10) || 0;
-    return { n: n, leap: leap };
+    else n = parseInt(s, 10);
+    return { n: n || 0, leap: leap };
   }
 
   function dayWord(n) { return DAY_WORDS[n - 1] || String(n); }
 
-  // 英文界面下农历用数字表示：月首 11/1，其余只留日；整行显示时带 Lunar 前缀
+  // 农历一律「月+日」成对出现：只留日名看不出是哪个月，面板/议程里更没有上下文可比对
   function lunarLabel(date, compact) {
     var p = lunarParts(date);
     if (!p) return '';
@@ -654,11 +710,10 @@
     if (isEn()) {
       var lead = info.leap ? 'Leap ' : '';
       // 月历格里加 L 前缀：单摆一个数字会和公历日期混淆
-      if (p.day === 1) return compact ? ('L' + info.n + '/1') : 'Lunar ' + lead + info.n + '/1';
-      return compact ? ('L' + p.day) : 'Lunar ' + lead + p.day;
+      return compact ? ('L' + info.n + '/' + p.day) : 'Lunar ' + lead + info.n + '/' + p.day;
     }
     var monthText = (info.leap ? '闰' : '') + (MONTH_WORDS[info.n] || info.n) + '月';
-    return p.day === 1 ? monthText + '初一' : dayWord(p.day);
+    return monthText + dayWord(p.day);
   }
 
   var LUNAR_FESTIVALS_CN = {
@@ -1027,12 +1082,18 @@
   // ---------------------------------------------------------------------------
   var ctxRef = null;
   var settings = Object.assign({}, DEFAULTS);
+  // 上一次声明给宿主的设置字段签名：字段集合与语言都没变就不重复 defineSchema
+  var lastSchemaSig = '';
   var store = {
     version: 0,
     base: [], backlog: [], daily: new Map(), dailyLoaded: new Set(), festivals: new Map(),
-    byDay: new Map(), all: []
+    byDay: new Map(), all: [],
+    // 周期笔记：key -> { type, key, date, path, exists, tasks }
+    period: new Map(), periodTasks: []
   };
   var calState = { view: 'month', anchor: new Date(), hiddenSources: {}, container: null, toolbar: null, scrollToToday: false, viewHandle: null, selfOpenedAt: 0, yieldTimer: 0 };
+  // 刷新串行化：读盘与索引都是异步的，交错执行会让旧的一次最后落地、画出过期画面
+  var refreshQueue = null;
   var panelState = { date: new Date(), el: null };
   var calendarApi = null, panelApi = null, statusHandle = null;
   var cleanups = [];
@@ -1111,6 +1172,8 @@
     });
     for (var i = 0; i < list.length; i++) {
       var ev = list[i];
+      // 周期任务的日期由锚点推导，本地补丁里的旧日期不能覆盖它
+      if (ev.pType) continue;
       var key = patchKeyOf(ev);
       var p = pendingPatches.get(key);
       if (!p) continue;
@@ -1219,18 +1282,86 @@
     return out;
   }
 
+  // ICS 订阅源：设置里逐行写库内路径（# 开头为注释），支持 * 与 ? 通配；
+  // 留空且没开「扫全库」时一个都不加载——把「读哪些文件」交给用户决定。
+  var icsWarned = {};
+
+  function icsPatterns() {
+    return String(settings.icsSources || '')
+      .split(/\r?\n/)
+      .map(function (line) { return line.trim(); })
+      .filter(function (line) { return line && line.charAt(0) !== '#'; })
+      .map(function (line) { return line.replace(/\\/g, '/').replace(/^\.?\/+/, ''); });
+  }
+
+  // 头部 ICS 筛选项的悬停说明：让人看清当前到底在读哪几个文件
+  function icsSourceSummary() {
+    if (settings.icsAutoScan) return T('全库 .ics', 'every .ics in the vault');
+    var list = icsPatterns();
+    if (!list.length) return T('未配置', 'none configured');
+    return list.length === 1 ? list[0] : list.length + T(' 个文件 / 通配', ' files or patterns');
+  }
+
+  function icsGlobRe(pattern) {
+    var body = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*')
+      .replace(/\?/g, '.');
+    return new RegExp('^' + body + '$', 'i');
+  }
+
+  function icsWarnOnce(path, reason) {
+    var key = path + '|' + reason;
+    if (icsWarned[key]) return;
+    icsWarned[key] = 1;
+    if (ctxRef && ctxRef.ui && ctxRef.ui.notice) {
+      ctxRef.ui.notice(T('ICS：' + path + ' ' + reason, 'ICS: ' + path + ' ' + reason), { kind: 'error' });
+    }
+  }
+
   async function loadIcsEvents() {
     var out = [];
-    if (!ctxRef.vault || !ctxRef.vault.attachments) return out;
-    var files = await ctxRef.vault.attachments();
-    for (var i = 0; i < (files || []).length; i++) {
-      var f = files[i];
-      var ext = String((f.ext || f.path || '').split('.').pop() || '').toLowerCase();
-      if (ext !== 'ics') continue;
+    if (!ctxRef.vault || !ctxRef.vault.read) return out;
+    var auto = !!settings.icsAutoScan;
+    var patterns = icsPatterns();
+    if (!auto && !patterns.length) return out;
+    var files = [];
+    if (ctxRef.vault.attachments) {
+      try { files = (await ctxRef.vault.attachments()) || []; } catch (e) { report(e); }
+    }
+    var res = patterns.map(icsGlobRe);
+    var picked = [], seen = {};
+    var add = function (p) {
+      p = String(p || '').replace(/\\/g, '/').replace(/^\.?\/+/, '');
+      if (!p || seen[p]) return;
+      if (!/\.ics$/i.test(p)) return;
+      seen[p] = 1;
+      picked.push(p);
+    };
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i] || {};
+      var path = String(f.path || f.name || '').replace(/\\/g, '/');
+      var isIcs = /\.ics$/i.test(path) || String(f.ext || '').toLowerCase() === 'ics';
+      if (!isIcs) continue;
+      if (auto) { add(path); continue; }
+      for (var k = 0; k < res.length; k++) {
+        if (res[k].test(path)) { add(path); break; }
+      }
+    }
+    // 写死的路径不依赖附件索引：宿主的 attachments() 口径不同也能读到
+    if (!auto) {
+      patterns.forEach(function (p) {
+        if (p.indexOf('*') < 0 && p.indexOf('?') < 0) add(p);
+      });
+    }
+    for (var j = 0; j < picked.length; j++) {
       try {
-        var text = await ctxRef.vault.read(f.path);
-        out.push.apply(out, parseIcsText(text, f.path));
-      } catch (e) { report(e); }
+        var text = await ctxRef.vault.read(picked[j]);
+        if (!text) { icsWarnOnce(picked[j], T('不存在或为空', 'is missing or empty')); continue; }
+        out.push.apply(out, parseIcsText(text, picked[j]));
+      } catch (e) {
+        icsWarnOnce(picked[j], T('读取失败', 'could not be read'));
+        report(e);
+      }
     }
     return out;
   }
@@ -1288,7 +1419,8 @@
       if (!ev) continue;
       // 任务行统一由 task 数据源提供；日记源只保留纯时间块。
       // 这样创建后同一行不会同时出现「任务」和「日记」两个事件。
-      if (ev.isTask && settings.sourceTasks) {
+      // 无日期却带时段的任务不会在 task 源里落天（会进 backlog），这类要由日记源负责显示
+      if (ev.isTask && settings.sourceTasks && (ev.explicitDate || !ev.timeToken)) {
         last = ev;
         lastIndent = indent;
         continue;
@@ -1306,6 +1438,249 @@
       lastIndent = indent;
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // periodic notes (week / month / quarter / year)
+  // ---------------------------------------------------------------------------
+  function pcap(v) { var s = String(v || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+
+  // ISO 周号与归属年：12/28–次年 1/3 常同属上一年的 W52/W53，用日历年会写错目录
+  function isoParts(date) {
+    var d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    var dow = (d.getUTCDay() + 6) % 7;
+    d.setUTCDate(d.getUTCDate() - dow + 3);
+    var isoYear = d.getUTCFullYear();
+    var first = new Date(Date.UTC(isoYear, 0, 4));
+    var fd = (first.getUTCDay() + 6) % 7;
+    first.setUTCDate(first.getUTCDate() - fd + 3);
+    return { year: isoYear, week: 1 + Math.round((d - first) / (7 * 864e5)) };
+  }
+
+  function quarterOf(d) { return Math.floor(d.getMonth() / 3) + 1; }
+
+  function periodOn(type) {
+    var v = settings['period' + pcap(type) + 'On'];
+    return v === undefined || v === null ? !!PERIOD_DEFAULTS[type].on : !!v;
+  }
+
+  function anyPeriodOn() {
+    return PERIOD_TYPES.some(function (t) { return periodOn(t); });
+  }
+
+  // 默认对象用小写键（path/title），字段名是 Path/Title，取值前必须转一次
+  function periodCfgText(type, field) {
+    var v = settings['period' + pcap(type) + pcap(field)];
+    var def = PERIOD_DEFAULTS[type] || {};
+    var low = String(field || '').charAt(0).toLowerCase() + String(field || '').slice(1);
+    if (v === undefined || v === null || String(v).trim() === '') return def[low] === undefined ? '' : String(def[low]);
+    return String(v);
+  }
+
+  function periodColorOf(type) {
+    var v = String(settings['period' + pcap(type) + 'Color'] || '');
+    return PALETTE_MAP[v] ? v : PERIOD_DEFAULTS[type].color;
+  }
+
+  function periodRgb(type) {
+    var p = PALETTE_MAP[periodColorOf(type)] || PALETTE_MAP.blue;
+    return p.rgb;
+  }
+
+  function periodKeyOf(type, d) {
+    if (type === 'week') { var iso = isoParts(d); return 'W' + iso.year + '-' + pad(iso.week); }
+    if (type === 'month') return 'M' + d.getFullYear() + '-' + pad(d.getMonth() + 1);
+    if (type === 'quarter') return 'Q' + d.getFullYear() + '-' + quarterOf(d);
+    return 'Y' + d.getFullYear();
+  }
+
+  function periodStartOf(type, d) {
+    var day = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
+    if (type === 'week') {
+      var ws = weekStartNum();
+      return addDays(day, -(((day.getDay() - ws) + 7) % 7));
+    }
+    if (type === 'month') return new Date(day.getFullYear(), day.getMonth(), 1, 12);
+    if (type === 'quarter') return new Date(day.getFullYear(), quarterOf(day) * 3 - 3, 1, 12);
+    return new Date(day.getFullYear(), 0, 1, 12);
+  }
+
+  function periodEndOf(type, d) {
+    if (type === 'week') return addDays(periodStartOf('week', d), 6);
+    if (type === 'month') return new Date(d.getFullYear(), d.getMonth() + 1, 0, 12);
+    if (type === 'quarter') return new Date(d.getFullYear(), quarterOf(d) * 3, 0, 12);
+    return new Date(d.getFullYear(), 11, 31, 12);
+  }
+
+  // 周期任务落位：默认末日，可在设置里改为首日（周的首末随「每周第一天」推算）
+  function periodAnchorDate(type, d) {
+    return settings.periodAnchor === 'first' ? periodStartOf(type, d) : periodEndOf(type, d);
+  }
+
+  function periodBadgeOf(type, d) {
+    if (type === 'week') return 'W' + pad(isoParts(d).week);
+    if (type === 'month') return 'M' + pad(d.getMonth() + 1);
+    if (type === 'quarter') return 'Q' + quarterOf(d);
+    return 'Y' + String(d.getFullYear()).slice(2);
+  }
+
+  function periodTokenMap(type, d) {
+    var iso = isoParts(d);
+    var y = type === 'week' ? iso.year : d.getFullYear();
+    return {
+      YYYY: String(y), YY: pad(y % 100),
+      MM: pad(d.getMonth() + 1), M: String(d.getMonth() + 1),
+      DD: pad(d.getDate()), D: String(d.getDate()),
+      WW: pad(iso.week), Q: String(quarterOf(d))
+    };
+  }
+
+  function fillPeriodTokens(tpl, type, d) {
+    var t = periodTokenMap(type, d);
+    return String(tpl || '').replace(/\{(YYYY|YY|MM|DD|WW|Q|M|D)\}/g, function (full, k) {
+      return t[k] === undefined ? full : t[k];
+    });
+  }
+
+  // 路径一律相对库根；绝对路径、盘符、.. 一律拒绝，宁可不建也不写到库外
+  function periodPathOf(type, d) {
+    var p = fillPeriodTokens(periodCfgText(type, 'Path'), type, d).replace(/\\/g, '/').trim();
+    if (!p || /^([a-zA-Z]:|\/)/.test(p) || p.indexOf('//') >= 0 || /(^|\/)\.\.(\/|$)/.test(p)) return null;
+    if (!/\.md$/i.test(p)) p += '.md';
+    return p;
+  }
+
+  function periodSourceLabel(type, d) {
+    var iso = isoParts(d);
+    if (type === 'week') return T('来自 ' + iso.year + ' 年第 ' + iso.week + ' 周 · 周记', 'From week ' + iso.week + ' of ' + iso.year + ' · Weekly note');
+    if (type === 'month') return T('来自 ' + d.getFullYear() + ' 年 ' + (d.getMonth() + 1) + ' 月 · 月记', 'From ' + MONTH_EN[d.getMonth()] + ' ' + d.getFullYear() + ' · Monthly note');
+    if (type === 'quarter') return T('来自 ' + d.getFullYear() + ' 年第 ' + quarterOf(d) + ' 季度 · 季记', 'From Q' + quarterOf(d) + ' ' + d.getFullYear() + ' · Quarterly note');
+    return T('来自 ' + d.getFullYear() + ' 年 · 年记', 'From ' + d.getFullYear() + ' · Yearly note');
+  }
+
+  function invalidatePeriod() {
+    store.period.clear();
+    store.periodTasks = [];
+    periodGate.at = 0;
+  }
+
+  // 只为可见范围算路径：42 天里一般只有 6 周 + 2 月 + 1 季 + 1 年
+  function collectPeriodTargets(start, end) {
+    var out = [];
+    var seen = {};
+    var d = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 12);
+    var guard = 0;
+    while (d <= end && guard++ < 400) {
+      for (var i = 0; i < PERIOD_TYPES.length; i++) {
+        var type = PERIOD_TYPES[i];
+        if (!periodOn(type)) continue;
+        var key = periodKeyOf(type, d);
+        if (seen[key]) continue;
+        seen[key] = 1;
+        out.push({ type: type, date: new Date(d.getTime()), key: key });
+      }
+      d = addDays(d, 1);
+    }
+    return out;
+  }
+
+  // 周期笔记里只认「无日期、无时段、无重复规则」的任务行；带日期的按普通任务走原索引
+  function parsePeriodTasks(text, path, type, entry) {
+    var lines = String(text || '').split('\n');
+    var limit = Math.min(lines.length, 2000);
+    var out = [];
+    for (var i = 0; i < limit; i++) {
+      var line = lines[i];
+      if (!line || !line.trim()) continue;
+      var ev = parseLine(line, null, path, i + 1, false);
+      if (!ev || !ev.isTask) continue;
+      if (ev.explicitDate || ev.timeToken || ev.recurrence) continue;
+      ev.source = 'task';
+      ev.fromDaily = false;
+      ev.lineBase = 1;
+      ev.writable = true;
+      ev.allDay = true;
+      ev.origin = 'period:' + path + ':' + (i + 1);
+      ev.pType = type;
+      ev.pKey = entry.key;
+      ev.pDate = entry.date;
+      ev.date = dateKey(periodAnchorDate(type, entry.date));
+      out.push(ev);
+    }
+    return out;
+  }
+
+  async function ensurePeriods(start, end) {
+    if (!ctxRef || !ctxRef.vault) return;
+    var sTime = start.getTime(), eTime = end.getTime();
+    // 拖动/勾选会连续触发重绘，同一范围 800ms 内不重复读文件
+    if (periodGate.start === sTime && periodGate.end === eTime && Date.now() - periodGate.at < 800
+      && store.period.size && store.periodTasks.length) return;
+    periodGate.start = sTime;
+    periodGate.end = eTime;
+    periodGate.at = Date.now();
+
+    var targets = collectPeriodTargets(start, end);
+    var tasks = [];
+    store.period.clear();
+    for (var i = 0; i < targets.length; i++) {
+      var it = targets[i];
+      var path = periodPathOf(it.type, it.date);
+      if (!path) continue;
+      var entry = { type: it.type, key: it.key, date: it.date, path: path, exists: false, tasks: [] };
+      try {
+        entry.exists = ctxRef.vault.exists ? !!(await ctxRef.vault.exists(path)) : false;
+        if (entry.exists) {
+          var text = await ctxRef.vault.read(path);
+          entry.tasks = parsePeriodTasks(text, path, it.type, entry);
+        }
+      } catch (e) { report(e); }
+      tasks.push.apply(tasks, entry.tasks);
+      store.period.set(it.key, entry);
+    }
+    store.periodTasks = tasks;
+  }
+
+  function periodEntryOf(type, d) {
+    return store.period.get(periodKeyOf(type, d)) || null;
+  }
+
+  // 打开或新建周期笔记；不写宿主日记设置，路径完全由插件配置决定
+  async function openPeriodNote(type, date) {
+    if (!periodOn(type)) {
+      toast(T(L(PERIOD_LABELS[type]) + '未启用，可在插件设置里开启', L(PERIOD_LABELS[type]) + ' is off — enable it in the plugin settings'));
+      return;
+    }
+    var path = periodPathOf(type, date);
+    if (!path) {
+      toast(T('路径不合法：请检查「' + L(PERIOD_LABELS[type]) + '」的保存位置', 'Invalid path — check the note location in the settings'), 'error');
+      return;
+    }
+    var exists = false;
+    try { exists = ctxRef.vault.exists ? !!(await ctxRef.vault.exists(path)) : false; } catch (_) { exists = false; }
+    if (!exists) {
+      var body = '';
+      var tpl = periodCfgText(type, 'Template').trim();
+      if (tpl) {
+        try {
+          if (ctxRef.vault.exists && await ctxRef.vault.exists(tpl)) body = fillPeriodTokens(await ctxRef.vault.read(tpl), type, date);
+        } catch (_) { body = ''; }
+      }
+      if (!String(body).trim()) body = fillPeriodTokens(periodCfgText(type, 'Title'), type, date) + '\n';
+      try {
+        await ctxRef.vault.create(path, body);
+      } catch (err) {
+        report(err);
+        toast(T('无法创建「' + path + '」，请检查目录是否可写', 'Could not create ' + path + ' — check the folder'), 'error');
+        return;
+      }
+      invalidatePeriod();
+      scheduleRebuild();
+      toast(T('已新建 ' + path, 'Created ' + path));
+    }
+    invalidatePeriod();
+    markSelfOpen();
+    try { await ctxRef.openFile(path, { newTab: true }); } catch (err) { report(err); }
   }
 
   function invalidateDaily() {
@@ -1330,6 +1705,8 @@
       }
     }
     push(store.base);
+    // 周期笔记里的未排期任务：date 已按锚点算好，直接当作当日任务参与排序
+    push(store.periodTasks);
     store.daily.forEach(function (list) { push(list); });
     store.festivals.forEach(function (list) { push(list); });
 
@@ -1349,7 +1726,15 @@
     }
     byDay.forEach(function (list) {
       list.sort(function (a, b) {
-        if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+        // 带时刻 → 周期任务（年 > 季 > 月 > 周）→ 其余无时刻项
+        var ra = a.pType ? 1 : (a.allDay ? 2 : 0);
+        var rb = b.pType ? 1 : (b.allDay ? 2 : 0);
+        if (ra !== rb) return ra - rb;
+        if (ra === 1) {
+          var pa = PERIOD_RANK[a.pType] === undefined ? 9 : PERIOD_RANK[a.pType];
+          var pb = PERIOD_RANK[b.pType] === undefined ? 9 : PERIOD_RANK[b.pType];
+          if (pa !== pb) return pa - pb;
+        }
         if (!a.allDay && !b.allDay && a.start && b.start) return a.start.getTime() - b.start.getTime();
         return String(a.title).localeCompare(String(b.title), 'zh-CN');
       });
@@ -1371,6 +1756,7 @@
     } catch (e) { report(e); }
     if (v !== store.version) return;
     invalidateDaily();
+    invalidatePeriod();
     recalcIndex();
     refreshAll();
   }
@@ -1489,6 +1875,53 @@
     else if (ctxRef.vault && ctxRef.vault.write) await ctxRef.vault.write(path, text);
   }
 
+  // 追加多行到当日日记（周期任务迁移时父行与缩进子项一起搬，保持结构）
+  async function appendToDailyLines(dayKey, lines) {
+    var d = fromKey(dayKey);
+    if (!ctxRef.daily || !ctxRef.daily.path) return null;
+    var path = await ctxRef.daily.path(d);
+    var exists = ctxRef.vault.exists ? await ctxRef.vault.exists(path) : true;
+    if (!exists) await ctxRef.vault.create(path, '# ' + dayKey + '\n');
+    var text = await ctxRef.vault.read(path);
+    var body = String(text || '').replace(/\s*$/, '');
+    var next = body + '\n' + lines.join('\n') + '\n';
+    await writeLines(path, next);
+    var total = next.split('\n').length;
+    return { path: path, line: Math.max(1, total - lines.length) };
+  }
+
+  // 周期任务拖到某天：先写当日日记，成功后才从周期笔记删原行；删失败就把刚写的行撤掉
+  async function applyPeriodMove(ev, newLine, dayKey) {
+    var text = await readTextOf(ev.path);
+    var arr = String(text || '').split('\n');
+    var idx = clamp(ev.line - 1, 0, arr.length - 1);
+    if (!lineMatches(arr[idx], ev)) throw new Error('period line not found');
+    var indent = (arr[idx].match(/^\s*/) || [''])[0].length;
+    var count = 1;
+    for (var i = idx + 1; i < arr.length; i++) {
+      if (!arr[i].trim()) break;
+      if (((arr[i].match(/^\s*/) || [''])[0].length) > indent) count++;
+      else break;
+    }
+    var block = arr.slice(idx, idx + count);
+    var remain = arr.slice(0, idx).concat(arr.slice(idx + count));
+
+    var added = await appendToDailyLines(dayKey, [newLine].concat(block.slice(1)));
+    if (!added) throw new Error('daily note unavailable');
+    try {
+      await writeLines(ev.path, remain);
+    } catch (err) {
+      try {
+        var t2 = String(await readTextOf(added.path) || '').split('\n');
+        t2.splice(Math.max(0, added.line - 1), count);
+        await writeLines(added.path, t2);
+      } catch (_) { /* rollback best effort */ }
+      throw err;
+    }
+    invalidatePeriod();
+    return added;
+  }
+
   async function applyLinePatch(ev, newLine, moveToDate) {
     if (!ev || !ev.path || ev.line == null) return null;
     var result = null;
@@ -1564,14 +1997,20 @@
     var newLine = patchRaw(ev, changes, base);
     if (!newLine || newLine === base) return;
 
-    var old = { date: ev.date, start: ev.start, end: ev.end, raw: base, token: ev.timeToken, allDay: ev.allDay };
+    // 周期任务拖到别的日期：不是原地补一个日期，而是整行迁出周期笔记、落到当日日记
+    var movedPeriod = (ev.pType && dayKey !== ev.date) ? { type: ev.pType, key: ev.pKey, date: ev.pDate } : null;
+    var old = {
+      date: ev.date, start: ev.start, end: ev.end, raw: base, token: ev.timeToken, allDay: ev.allDay,
+      pType: ev.pType, pKey: ev.pKey, pDate: ev.pDate
+    };
     var span = (ev.start && ev.end) ? Math.max(5, Math.round((ev.end.getTime() - ev.start.getTime()) / 60000)) : (settings.defaultDuration || 30);
     var start = (minutes === undefined || minutes === null)
       ? (ev.start ? dateAt(dayKey, minutesOf(ev.start)) : null)
       : dateAt(dayKey, minutes);
     var end = start ? new Date(start.getTime() + Math.min(span, 24 * 60 - minutesOf(start)) * 60000) : null;
 
-    // 本地先落地：拖到别的日期/时段立即生效
+    // 本地先落地：拖到别的日期/时段立即生效；周期任务立刻摘掉角标，避免回弹到锚点日
+    if (movedPeriod) { ev.pType = null; ev.pKey = null; ev.pDate = null; }
     ev.date = dayKey;
     ev.raw = newLine;
     if (start) {
@@ -1585,7 +2024,7 @@
     refreshAll();
 
     try {
-      var res = await applyLinePatch(ev, newLine, dayKey);
+      var res = movedPeriod ? await applyPeriodMove(ev, newLine, dayKey) : await applyLinePatch(ev, newLine, dayKey);
       if (res) {
         // 事件被搬到别的日记文件后 origin 变了，把已设颜色迁过去
         if (res.path !== ev.path || res.line !== ev.line) {
@@ -1599,6 +2038,7 @@
     } catch (err) {
       ev.date = old.date; ev.start = old.start; ev.end = old.end; ev.raw = old.raw;
       ev.timeToken = old.token; ev.allDay = old.allDay;
+      ev.pType = old.pType; ev.pKey = old.pKey; ev.pDate = old.pDate;
       pendingPatches.delete(patchKeyOf(ev));
       report(err);
       recalcIndex();
@@ -1737,6 +2177,13 @@
   function makeEventNode(ev, compact, showRange) {
     var node = el('div', 'mc-event mc-src-' + ev.source + (ev.virtual ? ' mc-virtual' : '') + (ev.status === 'done' ? ' mc-done' : ''));
     decorateColor(node, ev);
+    // 周期角标：W50 / M12 / Q4 / Y26，颜色取该类周期的配置色
+    if (ev.pType) {
+      var badge = el('span', 'mc-pbadge', periodBadgeOf(ev.pType, ev.pDate || calState.anchor));
+      badge.style.background = 'rgba(' + periodRgb(ev.pType) + ',.18)';
+      badge.style.color = 'rgb(' + periodRgb(ev.pType) + ')';
+      node.append(badge);
+    }
     // 小尺寸场景不给来源文字标签（占宽），任务用勾选框、其他来源用色点。
     if (ev.source === 'task' || ev.source === 'daily') {
       node.append(makeCheckBox(ev, 'mc-event-check'));
@@ -1750,7 +2197,9 @@
         : fmtMinutes(minutesOf(ev.start));
       node.append(el('span', 'mc-event-time', timeText));
     }
-    node.title = ev.title + (ev.path ? '\n' + ev.path + (ev.line ? ':' + ev.line : '') : '')
+    node.title = ev.title
+      + (ev.pType ? '\n' + periodSourceLabel(ev.pType, ev.pDate || calState.anchor) : '')
+      + (ev.path ? '\n' + ev.path + (ev.line ? ':' + ev.line : '') : '')
       + T('\n单击打开源文件编辑 · 右键改颜色', '\nClick to open the source note · Right-click to change colour');
     node.setAttribute('data-event-id', ev.id);
     if (ev.writable && !ev.virtual) {
@@ -2132,47 +2581,133 @@
     sel.addEventListener('change', function () { calState.view = sel.value; void calendarApi.refresh(); });
     bar.append(sel);
     bar.append(btn(T('新建', 'New'), T('在当前定位日期新建日程', 'Create an event on the anchored date'), function () { showCreateBar(calState.container, dateKey(calState.anchor), null); }));
-    bar.append(el('span', 'mc-hint', T('右键任务块可改颜色', 'Right-click a task to change its colour')));
-    bar.append(el('span', 'mc-toolbar-gap'));
+    bar.append(iconBtn('settings', T('日历设置', 'Calendar settings'), openSettingsView));
+    host.append(bar);
+    calState.toolbar = bar;
+    return function () { bar.remove(); };
+  }
+
+  // 关闭按钮属于「视图」而不是「工具」：挂在视图头右上角，不随工具行换行漂移
+  function viewCloseButton() {
     var closeBtn = btn('✕', T('关闭日历视图（Esc）', 'Close the calendar view (Esc)'), function () {
       if (!closeCalendarView() && ctxRef.ui && ctxRef.ui.notice) {
         ctxRef.ui.notice(T('当前宿主不支持关闭视图，可按 Esc 或切回文档标签', 'This host cannot close the view — press Esc or switch back to a note tab'), { kind: 'error' });
       }
     });
     closeBtn.classList.add('mc-close-btn');
-    bar.append(closeBtn);
-    host.append(bar);
-    calState.toolbar = bar;
-    return function () { bar.remove(); };
+    return closeBtn;
+  }
+
+  // 面包屑：年 ▸ 季 ▸ 月 ▸ 周，周期笔记的唯一统一入口（甘特用分界线标签，不占标题区）
+  function periodCrumbSegs() {
+    var d = calState.anchor;
+    var order = PERIOD_ORDER;
+    var out = [];
+    for (var i = 0; i < order.length; i++) {
+      var type = order[i];
+      var label = '';
+      if (type === 'year') label = String(d.getFullYear());
+      else if (type === 'quarter') label = 'Q' + quarterOf(d);
+      else if (type === 'month') label = L([(d.getMonth() + 1) + '月', MONTH_EN[d.getMonth()]]);
+      else label = 'W' + pad(isoParts(d).week);
+      out.push({ type: type, date: d, on: periodOn(type), label: label });
+    }
+    return out;
+  }
+
+  function renderBreadcrumb() {
+    var box = el('div', 'mc-crumbs');
+    if (calState.view === 'gantt') {
+      box.append(el('div', 'mc-title', titleForRange()));
+      return box;
+    }
+    // 可见标题已由面包屑承担；这个节点留给读屏与标题定位，不占视觉位置
+    box.append(el('div', 'mc-title mc-sr-only', titleForRange()));
+    var narrow = false;
+    try {
+      var cw = (calState.container && calState.container.clientWidth) || 0;
+      // 首帧容器可能还没量到宽度：0 视为「宽」，否则会误折叠成 Q4 · 12月
+      narrow = cw > 0 && cw < 620;
+    } catch (_) { narrow = false; }
+    var segs = periodCrumbSegs();
+    function crumb(seg) {
+      var b = el('button', 'mc-crumb' + (seg.on ? '' : ' is-off'), seg.label);
+      b.type = 'button';
+      b.title = seg.on
+        ? T('打开或新建' + L(PERIOD_LABELS[seg.type]), 'Open or create the ' + L(PERIOD_LABELS[seg.type]).toLowerCase())
+        : T('该类周期笔记未启用', 'This periodic note type is off');
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (!seg.on) {
+          toast(T(L(PERIOD_LABELS[seg.type]) + '未启用：在插件设置里勾选「启用」即可', L(PERIOD_LABELS[seg.type]) + ' is off — enable it in the plugin settings'));
+          return;
+        }
+        void openPeriodNote(seg.type, seg.date);
+      });
+      return b;
+    }
+    function sep() { return el('span', 'mc-crumb-sep', '▸'); }
+    if (narrow) {
+      // 窄窗：只留年 + 合段（Q4 · 12月）+ 周，避免三段各占一份宽度把标题挤没
+      box.append(crumb(segs[0]));
+      var midSrc = segs[2].on ? segs[2] : (segs[1].on ? segs[1] : null);
+      var midLabel = segs[1].label + ' · ' + segs[2].label;
+      var mid = midSrc
+        ? { type: midSrc.type, date: midSrc.date, on: true, label: midLabel }
+        : { type: segs[2].type, date: segs[2].date, on: false, label: midLabel };
+      box.append(sep(), crumb(mid));
+      box.append(sep(), crumb(segs[3]));
+    } else {
+      for (var i = 0; i < segs.length; i++) {
+        if (i) box.append(sep());
+        box.append(crumb(segs[i]));
+      }
+    }
+    if (calState.view === 'day' || calState.view === '3day' || calState.view === 'agenda' || calState.view === 'list') {
+      box.append(el('span', 'mc-crumb-now', dayTitle(calState.anchor)));
+    }
+    return box;
   }
 
   function renderHeader(host) {
     var head = el('div', 'mc-head');
-    head.append(el('div', 'mc-title', titleForRange()));
+    var left = el('div', 'mc-head-left');
+    left.append(renderBreadcrumb());
+    head.append(left);
+    var right = el('div', 'mc-head-right');
     var filters = el('div', 'mc-filters');
+    // 没配任何 ICS 源时不摆这个筛选项：点了也不会有内容，只是噪声
+    var icsOn = !!(settings.icsAutoScan || icsPatterns().length);
     Object.keys(SOURCE_LABELS).forEach(function (src) {
+      if (src === 'ics' && !icsOn) return;
       var lab = el('label', 'mc-filter');
       var cb = el('input'); cb.type = 'checkbox'; cb.checked = !calState.hiddenSources[src];
       cb.addEventListener('change', function () { calState.hiddenSources[src] = !cb.checked; void calendarApi.refresh(); });
       lab.append(cb, el('span', null, L(SOURCE_LABELS[src])));
+      if (src === 'ics') lab.title = T('来源：' + icsSourceSummary(), 'Sources: ' + icsSourceSummary());
       filters.append(lab);
     });
-    head.append(filters);
+    right.append(filters);
+    right.append(viewCloseButton());
+    head.append(right);
     host.append(head);
   }
 
   function renderMonth(host, range) {
     var grid = el('div', 'mc-month');
     var ws = weekStartNum();
-    // 周数占最左一列：整行共用一个数字，而不是每格重复一遍
-    var showWk = !!settings.showWeekNumbers;
-    if (showWk) grid.classList.add('mc-with-weeknum');
+    // 左列：周号 + 周记图标（双热区）。periodAxis=num 回到 0.3.5 的纯周号，off 则整列不渲染
+    var axis = settings.periodAxis || 'both';
+    var showAxis = axis !== 'off';
+    var showNoteIcon = axis === 'both' && periodOn('week');
+    if (showAxis) grid.classList.add('mc-with-weeknum');
     var names = [];
     for (var i = 0; i < 7; i++) names.push(weekdayLabel((ws + i) % 7));
-    if (showWk) {
+    if (showAxis) {
       var wkHead = el('div', 'mc-dow mc-weeknum-head', T('周数', 'Wk'));
-      wkHead.title = T('左侧一列是该行所属的 ISO 周数，点击打开整周视图',
-        'Left column is the ISO week number of that row, click to open the week');
+      wkHead.title = showNoteIcon
+        ? T('周号：点击打开整周视图；下方图标：打开或新建该周周记', 'Number: open the week view. Icon below: open or create the weekly note')
+        : T('左侧一列是该行所属的 ISO 周数，点击打开整周视图', 'Left column is the ISO week number of that row, click to open the week');
       grid.append(wkHead);
     }
     names.forEach(function (n, idx) {
@@ -2183,17 +2718,36 @@
     var d = range[0];
     var todayKey = dateKey(new Date());
     for (var k = 0; k < 42; k++) {
-      if (showWk && k % 7 === 0) {
-        // 每行开头插一格周数：格子按 DOM 顺序自动落进网格的第一列
+      if (showAxis && k % 7 === 0) {
+        // 每行开头插一格周节：格子按 DOM 顺序自动落进网格的第一列
         (function (rowStart) {
           var n = weekNumberOfWeek(rowStart);
-          var wc = el('div', 'mc-weeknum-cell', n);
-          wc.title = T('第 ' + n + ' 周 · 点击打开这一周', 'Week ' + n + ' · click to open this week');
+          // 锚在星期四：周视图一定完整覆盖这一行，ISO 归属年也因此正确
+          var thu = thursdayOfWeek(rowStart);
+          var wc = el('div', 'mc-weeknum-cell');
           wc.setAttribute('data-week', n);
+          var num = el('div', 'mc-weeknum-num', n);
+          num.title = T('第 ' + n + ' 周 · 点击打开这一周', 'Week ' + n + ' · click to open this week');
+          wc.append(num);
+          if (showNoteIcon) {
+            var entry = periodEntryOf('week', thu);
+            var nb = el('button', 'mc-weeknote' + (entry && entry.exists ? ' is-on' : ''));
+            nb.type = 'button';
+            nb.title = (entry && entry.exists ? T('打开第 ' + n + ' 周周记', 'Open the weekly note for week ' + n)
+              : T('新建第 ' + n + ' 周周记', 'Create the weekly note for week ' + n));
+            nb.setAttribute('aria-label', nb.title);
+            nb.appendChild(iconSvg('notebook', 13));
+            nb.addEventListener('click', function (e) {
+              e.stopPropagation();
+              if (clicksGuarded()) return;
+              void openPeriodNote('week', thu);
+            });
+            wc.append(nb);
+          }
+          // 整格仍是「看这一周」：图标自己吃掉点击，两个语义不混
           wc.addEventListener('click', function (e) {
             e.stopPropagation();
-            // 锚在星期四，周视图一定完整覆盖这一行
-            calState.anchor = thursdayOfWeek(rowStart);
+            calState.anchor = thu;
             calState.view = 'week';
             void calendarApi.refresh();
           });
@@ -2400,6 +2954,15 @@
   // 自己发起 openFile 时记一笔，避免「打开源笔记 → 顺带把日历关掉」两步同时触发
   function markSelfOpen() { calState.selfOpenedAt = Date.now(); }
 
+  // 打开自建设置页（宿主设置页只有三项基础设置，完整设置在这里）
+  function openSettingsView() {
+    if (!ctxRef || !ctxRef.views || !ctxRef.views.open) {
+      if (ctxRef && ctxRef.ui && ctxRef.ui.notice) ctxRef.ui.notice(T('当前宿主不支持打开插件视图', 'This host cannot open plugin views'), { kind: 'error' });
+      return;
+    }
+    try { ctxRef.views.open('calendar-settings'); } catch (e) { report(e); }
+  }
+
   function weekNumber(d) {
     var target = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
     target.setDate(target.getDate() + 4 - (target.getDay() || 7));
@@ -2443,10 +3006,24 @@
       if (c === grid) continue;
       used += c.offsetHeight || 0;
     }
-    if (grid && grid.firstElementChild) used += grid.firstElementChild.offsetHeight || 0;
+    if (grid) {
+      for (var gi = 0; gi < grid.children.length; gi++) {
+        var gc = grid.children[gi];
+        if (gc.classList && gc.classList.contains('mc-time-body')) continue;
+        used += gc.offsetHeight || 0;
+      }
+    }
     var avail = h - used - 10;
     // 窗户很矮时优先压缩行高而不是出滚动条；20px 是小时刻度的下限
     return clamp(Math.floor(avail / Math.max(1, rows)), 20, 72);
+  }
+
+  function periodToolBtn(type, date) {
+    var b = el('button', 'mc-period-btn' + ' mc-period-' + type, L(PERIOD_LABELS[type]));
+    b.type = 'button';
+    b.title = T('打开或新建' + L(PERIOD_LABELS[type]), 'Open or create the ' + L(PERIOD_LABELS[type]).toLowerCase());
+    b.addEventListener('click', function (e) { e.stopPropagation(); void openPeriodNote(type, date); });
+    return b;
   }
 
   function renderTimeGrid(host, range) {
@@ -2472,7 +3049,42 @@
       head.append(h);
     });
     grid.append(head);
-    // 先挂上表头再量高度：此刻容器里只有头部与表头，剩下的就是时间轴的可用空间
+
+    // 全天行：无时刻任务（含周期笔记里的待办）落在这一天，没有这一行它们只在月视图可见
+    var allDayRow = el('div', 'mc-time-allday');
+    allDayRow.append(el('div', 'mc-allday-gutter', T('全天', 'All day')));
+    var allDayCells = el('div', 'mc-allday-cells');
+    allDayCells.style.setProperty('--n', String(days.length));
+    var allDayCount = 0;
+    days.forEach(function (day) {
+      var dkey = dateKey(day);
+      var list = visibleEvents(dkey).filter(function (ev) { return ev.allDay; });
+      if (list.length > 3) list = list.slice(0, 3);
+      var acell = el('div', 'mc-allday-cell');
+      acell.setAttribute('data-date', dkey);
+      list.forEach(function (ev) { acell.append(makeEventNode(ev, true)); });
+      allDayCount += list.length;
+      acell.addEventListener('dragover', function (e) { e.preventDefault(); });
+      acell.addEventListener('drop', function (e) {
+        e.preventDefault();
+        var id = e.dataTransfer.getData('text/plain');
+        if (id) void reschedule(id, dkey, null);
+      });
+      acell.addEventListener('click', function (e) {
+        if (e.target !== this) return;
+        showCreateBar(host, dkey, null);
+      });
+      allDayCells.append(acell);
+    });
+    allDayRow.append(allDayCells);
+    if (allDayCount) grid.append(allDayRow);
+
+    // 周 / 日视图给一条工具行：周期笔记按钮不挤进表头，避免破坏七列对齐
+    var tools = el('div', 'mc-view-tools');
+    if (periodOn('week')) tools.append(periodToolBtn('week', days[0]));
+    if (periodOn('month')) tools.append(periodToolBtn('month', days[0]));
+    if (tools.childNodes.length) host.append(tools);
+    // 先挂上表头再量高度：此刻容器里只有头部与工具行，剩下的就是时间轴的可用空间
     host.append(grid);
     var rowH = measureRowHeight(host, endHour - startHour, grid);
     grid.style.setProperty('--mc-row-h', rowH + 'px');
@@ -2705,9 +3317,20 @@
     }
   }
 
+  // 窄容器：角标、勾选框、时间文字都让位给标题，否则 460px 下每格只能看到一两个字
+  function applyNarrowClass(host) {
+    if (!host) return;
+    var w = 0;
+    try { w = host.clientWidth || 0; } catch (_) { w = 0; }
+    if (!w) return;
+    if (w < 620) host.classList.add('mc-narrow');
+    else host.classList.remove('mc-narrow');
+  }
+
   function drawCalendar() {
     var host = calState.container;
     if (!host) return;
+    applyNarrowClass(host);
     closeAllPopovers();
     var keepScroll = captureScroll();
     host.replaceChildren();
@@ -2736,11 +3359,16 @@
   }
 
   calendarApi = {
-    refresh: async function () {
-      var range = rangeForView();
-      await ensureRange(range[0], range[1]);
-      recalcIndex(range[0], range[1]);
-      drawCalendar();
+    refresh: function () {
+      var run = async function () {
+        var range = rangeForView();
+        await ensureRange(range[0], range[1]);
+        await ensurePeriods(range[0], range[1]);
+        recalcIndex(range[0], range[1]);
+        drawCalendar();
+      };
+      refreshQueue = (refreshQueue || Promise.resolve()).then(run, run);
+      return refreshQueue;
     }
   };
 
@@ -2877,21 +3505,36 @@
 .mc-root ::-webkit-scrollbar-track{background:transparent;}
 
 /* toolbar & header */
-.mc-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0 10px;font-size:var(--mc-font-size,var(--write-font-size,16px));}
-.mc-root .toolbar-button,.mc-color-menu .toolbar-button{
-  font:inherit;font-size:.86em;line-height:1.2;min-height:28px;padding:4px 11px;
+/* 工具栏由宿主渲染在 chrome 里，不在 .mc-root 内：选择器必须带 .mc-toolbar，
+   否则会吃到宿主自己那套大号按钮样式（文字被挤成竖排两行）。
+   变量也要在这里补一份——出了 .mc-root 就取不到 --mc-line-strong，边框会直接失效。 */
+.mc-toolbar{
+  --mc-line:rgba(127,127,127,.20);
+  --mc-line-strong:rgba(127,127,127,.34);
+  --mc-soft:rgba(127,127,127,.09);
+  --mc-hover:rgba(127,127,127,.16);
+  display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0 10px;
+  font-size:var(--mc-font-size,var(--write-font-size,16px));
+}
+.mc-root .toolbar-button,.mc-toolbar .toolbar-button,.mc-color-menu .toolbar-button{
+  flex:0 0 auto;white-space:nowrap;
+  font:inherit;font-size:.86em;line-height:1.2;min-height:26px;padding:3px 10px;
   border:1px solid var(--mc-line-strong);border-radius:8px;background:transparent;
   color:var(--text-color,inherit);cursor:pointer;
   transition:background .14s ease,border-color .14s ease,transform .14s ease;
 }
-.mc-root .toolbar-button:hover,.mc-color-menu .toolbar-button:hover{background:var(--mc-hover);border-color:var(--primary-color,var(--mc-line-strong));}
-.mc-root .toolbar-button:active,.mc-color-menu .toolbar-button:active{transform:translateY(1px);}
-.mc-hint{font-size:.74em;opacity:.45;margin-left:2px;align-self:center;}
-.mc-toolbar-gap{flex:1 1 auto;}
-.mc-close-btn{font-size:.9em;padding:4px 9px;}
+.mc-root .toolbar-button:hover,.mc-toolbar .toolbar-button:hover,.mc-color-menu .toolbar-button:hover{background:var(--mc-hover);border-color:var(--primary-color,var(--mc-line-strong));}
+.mc-root .toolbar-button:active,.mc-toolbar .toolbar-button:active,.mc-color-menu .toolbar-button:active{transform:translateY(1px);}
+.mc-toolbar .mc-view-select{flex:0 0 auto;max-width:10em;font-size:.86em;min-height:26px;padding:2px 6px;}
+/* 关闭按钮：视图头右上角，方形图标钮，悬停才提高不透明度 */
+.mc-close-btn{
+  flex:none;width:28px;height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;
+  font-size:.86em;line-height:1;opacity:.5;transition:opacity .12s ease,background .12s ease;
+}
+.mc-close-btn:hover{opacity:1;}
 /* 纯图标按钮：创建 / 取消不再占用文字宽度 */
-.mc-root .mc-icon-btn{display:inline-flex;align-items:center;justify-content:center;padding:4px 9px;flex:none;}
-.mc-root .mc-icon-btn svg{display:block;pointer-events:none;}
+.mc-root .mc-icon-btn,.mc-toolbar .mc-icon-btn{display:inline-flex;align-items:center;justify-content:center;padding:4px 9px;flex:none;}
+.mc-root .mc-icon-btn svg,.mc-toolbar .mc-icon-btn svg{display:block;pointer-events:none;}
 .mc-root .mc-icon-btn.mc-primary{
   background:var(--primary-color,#60a5fa);border-color:var(--primary-color,#60a5fa);color:#fff;
 }
@@ -2901,7 +3544,9 @@
   border:1px solid var(--mc-line-strong);border-radius:8px;
   background:transparent;color:var(--text-color,inherit);
 }
-.mc-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:0 0 10px;}
+.mc-head{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:0 0 10px;position:relative;}
+.mc-head-right{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto;}
+.mc-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
 .mc-title{font-weight:650;font-size:1.16em;letter-spacing:.2px;}
 .mc-filters{display:flex;flex-wrap:wrap;gap:6px;font-size:.78em;}
 .mc-filter{
@@ -2956,6 +3601,8 @@
 }
 .mc-weeknum-cell:hover{opacity:1;color:var(--primary-color,inherit);background:var(--mc-hover);}
 .mc-lunar{font-size:.75em;opacity:.66;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+/* 窄格放不下「十一月廿九」：整条隐藏，避免只剩「十一月…」看不出是哪天 */
+.mc-narrow .mc-lunar-inline{display:none;}
 .mc-festival{font-size:.75em;color:var(--primary-color,inherit);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .mc-more{
   font-size:.72em;opacity:.72;margin-top:3px;padding:0 5px;border-radius:5px;
@@ -3036,6 +3683,12 @@
 .mc-time-col.mc-weekend{background-color:rgba(127,127,127,.022);}
 .mc-time-dayhead.mc-weekend .mc-time-dayhead-name{opacity:.66;}
 .mc-time-body{display:flex;position:relative;overflow:visible;flex:1 1 auto;min-height:0;}
+.mc-time-allday{display:flex;flex:none;border-bottom:1px solid var(--mc-line-strong);background:var(--mc-surface,transparent);}
+.mc-allday-gutter{flex:0 0 56px;padding:4px 8px 0 0;text-align:right;font-size:.7em;opacity:.5;}
+.mc-allday-cells{flex:1;min-width:0;display:grid;grid-template-columns:repeat(var(--n,7),minmax(0,1fr));gap:1px;background:var(--mc-line);}
+.mc-allday-cell{min-height:24px;max-height:72px;overflow:hidden;padding:2px 3px 3px;background:var(--mc-surface,#fff);cursor:pointer;}
+.mc-allday-cell:hover{background:linear-gradient(var(--mc-hover),var(--mc-hover)),var(--mc-surface,#fff);}
+.mc-allday-cell .mc-event{margin-top:2px;}
 .mc-hour-label{height:var(--mc-row-h,46px);display:flex;align-items:flex-start;justify-content:flex-end;padding-right:8px;font-size:.72em;opacity:.5;font-variant-numeric:tabular-nums;}
 .mc-time-col{
   flex:1;min-width:0;position:relative;border-left:1px solid var(--mc-line);
@@ -3209,6 +3862,119 @@
 }
 .mc-textarea:focus{border-color:var(--primary-color,#60a5fa);box-shadow:0 0 0 3px rgba(96,165,250,.18);}
 .mc-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:10px;}
+
+/* ---------- periodic notes ---------- */
+.mc-head-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1 1 320px;}
+.mc-crumbs{
+  display:flex;align-items:center;gap:1px;min-width:0;font-size:.98em;
+  flex-wrap:nowrap;overflow:hidden;
+}
+.mc-crumb{
+  font:inherit;font-weight:650;letter-spacing:.2px;padding:2px 4px;border:0;border-radius:6px;
+  background:transparent;color:var(--text-color,inherit);cursor:pointer;white-space:nowrap;
+  transition:background .12s ease,color .12s ease;
+}
+.mc-crumb:hover{background:var(--mc-hover);color:var(--primary-color,inherit);}
+.mc-crumb.is-off{opacity:.38;cursor:default;font-weight:500;}
+.mc-crumb.is-off:hover{background:transparent;color:var(--text-color,inherit);}
+.mc-crumb-sep{opacity:.32;font-size:.78em;user-select:none;}
+.mc-crumb-now{
+  margin-left:4px;font-weight:500;font-size:.92em;opacity:.7;white-space:nowrap;
+}
+.mc-weeknum-cell{
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px;
+  padding:6px 4px 4px;min-width:32px;background:var(--mc-surface,#fff);
+  cursor:pointer;transition:background .12s ease;
+}
+.mc-weeknum-cell:hover{background:var(--mc-hover);}
+.mc-weeknum-num{
+  width:100%;display:flex;align-items:center;justify-content:center;
+  font-size:.74em;font-variant-numeric:tabular-nums;opacity:.55;line-height:1.5;
+}
+.mc-weeknum-cell:hover .mc-weeknum-num{opacity:1;color:var(--primary-color,inherit);}
+.mc-weeknote{
+  display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:6px;
+  background:transparent;color:var(--mc-line-strong);cursor:pointer;
+  opacity:.55;transition:opacity .12s ease,color .12s ease,background .12s ease;
+}
+.mc-weeknote:hover{opacity:1;background:var(--mc-hover);color:var(--primary-color,inherit);}
+.mc-weeknote.is-on{opacity:1;color:var(--primary-color,#60a5fa);}
+.mc-weeknote svg{display:block;}
+.mc-pbadge{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:22px;max-width:42px;height:14px;padding:0 4px;border-radius:4px;flex:none;
+  font-size:.66em;font-weight:700;letter-spacing:.01em;line-height:1;
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;
+}
+.mc-narrow .mc-pbadge{display:none;}
+.mc-narrow .mc-event{gap:2px;padding:1px 4px;box-shadow:inset 2px 0 0 rgba(var(--mc-rgb,127,127,127),.9);}
+.mc-narrow .mc-event-check{display:none;}
+.mc-narrow .mc-event-time{display:none;}
+.mc-narrow .mc-weeknum-cell{min-width:24px;padding:5px 2px 3px;gap:1px;}
+.mc-narrow .mc-weeknum-num{font-size:.7em;}
+.mc-narrow .mc-weeknote{width:16px;height:16px;}
+.mc-narrow .mc-weeknote svg{width:11px;height:11px;}
+.mc-narrow .mc-daynum{font-size:.95em;}
+.mc-narrow .mc-crumb{font-size:.92em;}
+.mc-view-tools{display:flex;gap:6px;justify-content:flex-end;flex:none;margin:0 0 6px;}
+.mc-period-btn{
+  font:inherit;font-size:.78em;padding:2px 9px;border-radius:999px;cursor:pointer;
+  border:1px solid var(--mc-line-strong);background:var(--mc-soft);color:var(--text-color,inherit);
+  transition:background .12s ease,border-color .12s ease;
+}
+.mc-period-btn:hover{background:var(--mc-hover);}
+
+/* ---------- settings page (self-built, horizontal tabs) ---------- */
+.mc-set-page{display:block;height:100%;overflow:auto;padding:16px 18px 28px;}
+.mc-set-head{display:flex;align-items:center;gap:12px;margin-bottom:6px;}
+.mc-set-title{flex:1 1 auto;font-weight:700;font-size:1.04em;}
+.mc-set-back{
+  flex:none;font:inherit;font-size:.8em;padding:4px 10px;border-radius:8px;cursor:pointer;
+  border:1px solid var(--mc-line-strong);background:transparent;color:inherit;
+  transition:background .12s ease,border-color .12s ease;
+}
+.mc-set-back:hover{background:var(--mc-hover);border-color:var(--primary-color,var(--mc-line-strong));}
+.mc-set-note{font-size:.78em;line-height:1.55;opacity:.55;margin:0 0 14px;max-width:840px;}
+.mc-set-tabs{display:flex;flex-wrap:wrap;gap:2px;border-bottom:1px solid var(--mc-line);margin-bottom:2px;}
+.mc-set-tab{
+  font:inherit;font-size:.86em;padding:7px 14px;border:0;border-bottom:2px solid transparent;
+  background:transparent;color:inherit;cursor:pointer;opacity:.62;white-space:nowrap;
+  transition:opacity .12s ease,color .12s ease,border-color .12s ease;
+}
+.mc-set-tab:hover{opacity:1;}
+.mc-set-tab.is-on{opacity:1;font-weight:650;border-bottom-color:var(--primary-color,#60a5fa);color:var(--primary-color,inherit);}
+.mc-set-body{display:flex;flex-direction:column;max-width:880px;padding-top:4px;}
+.mc-set-row{display:flex;align-items:center;gap:18px;padding:9px 2px;border-bottom:1px solid var(--mc-line);}
+.mc-set-row-tall{align-items:flex-start;}
+.mc-set-row-tall .mc-set-label{padding-top:5px;}
+.mc-set-label{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;font-size:.9em;}
+.mc-set-name{min-width:0;}
+.mc-set-help{
+  flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
+  border-radius:50%;border:1px solid var(--mc-line-strong);font-size:.66em;opacity:.55;cursor:help;
+}
+.mc-set-help:hover{opacity:1;border-color:var(--primary-color,#60a5fa);}
+.mc-set-ctl{flex:0 0 auto;display:flex;align-items:center;gap:6px;}
+.mc-set-input{
+  font:inherit;font-size:.86em;padding:4px 8px;border-radius:8px;outline:none;width:260px;
+  border:1px solid var(--mc-line-strong);background:var(--mc-surface,transparent);color:inherit;
+}
+.mc-set-input:focus{border-color:var(--primary-color,#60a5fa);box-shadow:0 0 0 3px rgba(96,165,250,.16);}
+.mc-set-select{cursor:pointer;}
+.mc-set-num{width:96px;}
+.mc-set-area{
+  width:min(420px,44vw);min-height:78px;resize:vertical;line-height:1.55;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.mc-set-check{width:16px;height:16px;cursor:pointer;accent-color:var(--primary-color,#60a5fa);}
+.mc-set-empty{font-size:.86em;opacity:.6;padding:16px 2px;}
+@media (max-width:620px){
+  .mc-set-page{padding:14px 12px 24px;}
+  .mc-set-row{flex-direction:column;align-items:stretch;gap:6px;}
+  .mc-set-ctl{width:100%;}
+  .mc-set-input,.mc-set-area{width:100%;}
+  .mc-set-num{width:120px;}
+}
 `;
 
   // ---------------------------------------------------------------------------
@@ -3263,40 +4029,258 @@
       // 先按宿主语言定下界面语言：视图、设置项、命令名都按它渲染
       refreshLang();
 
-      if (ctx.settings && ctx.settings.defineSchema) {
-        ctx.settings.defineSchema([
+      // 字段清单：宿主内联表单与插件内设置页共用这一份定义，label / options / help 不写两遍。
+      // 依赖关系由设置页按 FIELD_DEPS 现算，这里只负责把字段完整列出来。
+      function settingsFields() {
+        var adv = function (f) { f.advanced = true; return f; };
+        var fields = [
           { key: 'language', label: T('界面语言', 'Interface language'), type: 'select', options: [['auto', T('跟随 Morz', 'Follow Morz')], ['zh', '中文'], ['en', 'English']] },
           { key: 'defaultView', label: T('默认视图', 'Default view'), type: 'select', options: Object.keys(VIEW_LABELS).map(function (k) { return [k, L(VIEW_LABELS[k])]; }) },
-          { key: 'weekStart', label: T('每周第一天', 'First day of week'), type: 'select', options: [['0', T('周日', 'Sunday')], ['1', T('周一', 'Monday')], ['6', T('周六', 'Saturday')]] },
-          { key: 'dayStartHour', label: T('时间轴起始小时', 'Timeline start hour'), type: 'number', min: 0, max: 22 },
-          { key: 'dayEndHour', label: T('时间轴结束小时', 'Timeline end hour'), type: 'number', min: 1, max: 24 },
-          { key: 'snapMinutes', label: T('拖拽吸附（分钟）', 'Drag snap (minutes)'), type: 'number', min: 5, max: 60 },
-          { key: 'defaultDuration', label: T('默认时长（分钟）', 'Default duration (minutes)'), type: 'number', min: 5, max: 240 },
-          { key: 'dateField', label: T('日历显示日期字段', 'Date field used by the calendar'), type: 'select', options: [['scheduled', '⏳ ' + L(DATE_FIELD_LABEL.scheduled)], ['start', '🛫 ' + L(DATE_FIELD_LABEL.start)], ['due', '📅 ' + L(DATE_FIELD_LABEL.due)]] },
-          { key: 'strictDate', label: T('严格模式：缺失显示字段不回退', 'Strict mode: no fallback when the date field is missing'), type: 'boolean' },
-          { key: 'writeFormat', label: T('写回时间格式', 'Time format written back'), type: 'select', options: [['dayplanner', 'Day Planner'], ['legacy', T('括号时段', 'Bracketed slot')], ['studio', T('简洁时段', 'Compact slot')]] },
-          { key: 'hiddenStatuses', label: T('隐藏状态字符（逗号分隔）', 'Hidden status characters (comma separated)'), type: 'text', placeholder: '-? ' },
-          { key: 'showCompleted', label: T('显示已完成任务', 'Show completed tasks'), type: 'boolean' },
+          { key: 'weekStart', label: T('每周第一天', 'First day of week'), type: 'select', options: [['0', T('周日', 'Sunday')], ['1', T('周一', 'Monday')], ['6', T('周六', 'Saturday')]], help: T('月视图左列周号与周记落位都按它计算', 'Week numbers and weekly-note landing follow this') },
+          { key: 'density', label: T('月视图密度', 'Month view density'), type: 'select', options: [['normal', T('标准', 'Normal')], ['compact', T('紧凑', 'Compact')]] },
+          { key: 'fontMode', label: T('界面字号', 'Interface font size'), type: 'select', options: [['host', T('跟随 Morz 设置', 'Follow Morz')], ['custom', T('自定义', 'Custom')]] },
+          { key: 'colorMode', label: T('任务块配色', 'Task block colours'), type: 'select', options: [['tag', T('按 #标签 / 来源自动', 'Auto by #tag / source')], ['single', T('统一颜色', 'Single colour')]], help: T('统一颜色时用下一项；自动模式按标签与来源上色', 'Single colour uses the next field; auto colours by tag and source') },
+          { key: 'accentColor', label: T('统一颜色', 'Single colour'), type: 'select', options: PALETTE.map(function (p) { return [p.id, L(p.label)]; }) },
           { key: 'showLunar', label: T('显示农历', 'Show lunar dates'), type: 'boolean' },
           { key: 'showHolidays', label: T('显示节日', 'Show festivals'), type: 'boolean' },
           { key: 'holidayPack', label: T('节日地区包', 'Festival region'), type: 'select', options: [['cn', T('中国大陆', 'Mainland China')], ['hk', T('中国香港地区', 'Hong Kong, China')], ['tw', T('中国台湾地区', 'Taiwan, China')], ['intl', T('国际', 'International')], ['off', T('关闭', 'Off')]] },
-          { key: 'showWeekNumbers', label: T('显示周数（月视图左列）', 'Show week numbers (left column)'), type: 'boolean' },
-          { key: 'density', label: T('月视图密度', 'Month view density'), type: 'select', options: [['normal', T('标准', 'Normal')], ['compact', T('紧凑', 'Compact')]] },
-          { key: 'fontMode', label: T('界面字号', 'Interface font size'), type: 'select', options: [['host', T('跟随 Morz 设置', 'Follow Morz')], ['custom', T('自定义', 'Custom')]] },
-          { key: 'customFontSize', label: T('自定义字号（px）', 'Custom font size (px)'), type: 'number', min: 10, max: 24 },
-          { key: 'colorMode', label: T('任务块配色', 'Task block colours'), type: 'select', options: [['tag', T('按 #标签 / 来源自动', 'Auto by #tag / source')], ['single', T('统一颜色', 'Single colour')]] },
-          { key: 'accentColor', label: T('统一颜色', 'Single colour'), type: 'select', options: PALETTE.map(function (p) { return [p.id, L(p.label)]; }) },
-          { key: 'blockOpacity', label: T('块颜色浓度（%）', 'Block colour strength (%)'), type: 'number', min: 8, max: 60 },
-          { key: 'laneGap', label: T('重叠任务间距（px）', 'Overlap gutter (px)'), type: 'number', min: 0, max: 14 },
-          { key: 'scrollAfterCreate', label: T('创建后定位到新任务', 'Scroll to a new task after creating it'), type: 'boolean' },
-          { key: 'yieldOnNoteOpen', label: T('打开笔记时收起日历视图', 'Close the calendar view when a note opens'), type: 'boolean' },
-          { key: 'previewRecurring', label: T('预览重复任务', 'Preview recurring tasks'), type: 'boolean' },
-          { key: 'sourceTasks', label: T('数据来源：任务行', 'Source: task lines'), type: 'boolean' },
-          { key: 'sourceDaily', label: T('数据来源：日记时间块', 'Source: daily-note time blocks'), type: 'boolean' },
-          { key: 'sourceFrontmatter', label: T('数据来源：笔记属性任务', 'Source: tasks in note properties'), type: 'boolean' },
-          { key: 'sourceIcs', label: T('数据来源：本地 ICS', 'Source: local ICS'), type: 'boolean' },
-          { key: 'sourceFestivals', label: T('数据来源：农历节日', 'Source: lunar festivals'), type: 'boolean' }
-        ]);
+          { key: 'periodAxis', label: T('月视图左列', 'Month view left column'), type: 'select', options: [['both', T('周节 + 周号', 'Week node + number')], ['num', T('仅周号', 'Number only')], ['off', T('关闭', 'Off')]], help: T('周节=周号可点进周视图，下方图标可开/建周记', 'Week node = click the number for the week view, icon opens or creates the weekly note') },
+
+          adv({ key: 'customFontSize', label: T('自定义字号（px）', 'Custom font size (px)'), type: 'number', min: 10, max: 24 }),
+          adv({ key: 'dayStartHour', label: T('时间轴起始小时', 'Timeline start hour'), type: 'number', min: 0, max: 22 }),
+          adv({ key: 'dayEndHour', label: T('时间轴结束小时', 'Timeline end hour'), type: 'number', min: 1, max: 24 }),
+          adv({ key: 'snapMinutes', label: T('拖拽吸附（分钟）', 'Drag snap (minutes)'), type: 'number', min: 5, max: 60 }),
+          adv({ key: 'defaultDuration', label: T('默认时长（分钟）', 'Default duration (minutes)'), type: 'number', min: 5, max: 240 }),
+          adv({ key: 'laneGap', label: T('重叠任务间距（px）', 'Overlap gutter (px)'), type: 'number', min: 0, max: 14 }),
+          adv({ key: 'blockOpacity', label: T('块颜色浓度（%）', 'Block colour strength (%)'), type: 'number', min: 8, max: 60 }),
+          adv({ key: 'showCompleted', label: T('显示已完成任务', 'Show completed tasks'), type: 'boolean' }),
+          adv({ key: 'hiddenStatuses', label: T('隐藏状态字符（逗号分隔）', 'Hidden status characters (comma separated)'), type: 'text', placeholder: '-? ' }),
+          adv({ key: 'dateField', label: T('日历显示日期字段', 'Date field used by the calendar'), type: 'select', options: [['scheduled', '⏳ ' + L(DATE_FIELD_LABEL.scheduled)], ['start', '🛫 ' + L(DATE_FIELD_LABEL.start)], ['due', '📅 ' + L(DATE_FIELD_LABEL.due)]] }),
+          adv({ key: 'strictDate', label: T('严格模式：缺失显示字段不回退', 'Strict mode: no fallback when the date field is missing'), type: 'boolean' }),
+          adv({ key: 'writeFormat', label: T('写回时间格式', 'Time format written back'), type: 'select', options: [['dayplanner', 'Day Planner'], ['legacy', T('括号时段', 'Bracketed slot')], ['studio', T('简洁时段', 'Compact slot')]] }),
+          adv({ key: 'previewRecurring', label: T('预览重复任务', 'Preview recurring tasks'), type: 'boolean' }),
+          adv({ key: 'scrollAfterCreate', label: T('创建后定位到新任务', 'Scroll to a new task after creating it'), type: 'boolean' }),
+          adv({ key: 'yieldOnNoteOpen', label: T('打开笔记时收起日历视图', 'Close the calendar view when a note opens'), type: 'boolean' }),
+          adv({ key: 'periodAnchor', label: T('周期任务落位', 'Periodic task landing'), type: 'select', options: [['last', T('周期末日', 'Last day of period')], ['first', T('周期首日', 'First day of period')]], help: T('周期笔记里没写日期的任务，落在该周期的哪一天', 'Where undated tasks from a periodic note land') }),
+          adv({ key: 'sourceTasks', label: T('数据来源：任务行', 'Source: task lines'), type: 'boolean', help: T('视图头部的勾选优先，这里决定默认值', 'The checkboxes in the view header take precedence; this sets the default') }),
+          adv({ key: 'sourceDaily', label: T('数据来源：日记时间块', 'Source: daily-note time blocks'), type: 'boolean' }),
+          adv({ key: 'sourceFrontmatter', label: T('数据来源：笔记属性任务', 'Source: tasks in note properties'), type: 'boolean' }),
+          adv({ key: 'sourceIcs', label: T('数据来源：本地 ICS', 'Source: local ICS'), type: 'boolean', help: T('只读展示；读哪些文件由下面两行决定', 'Display only; which files to read is set by the two fields below') }),
+          adv({
+            key: 'icsSources',
+            label: T('ICS 文件（每行一个）', 'ICS files (one per line)'),
+            type: 'textarea',
+            rows: 4,
+            placeholder: '日历/工作日.ics\n日历/假期.ics\n日历/*.ics',
+            help: T('库内相对路径，可写多个；# 开头为注释；支持 * 与 ? 通配；留空 = 一个都不加载', 'Vault-relative paths, one per line; # starts a comment; * and ? wildcards; empty = load none')
+          }),
+          adv({ key: 'icsAutoScan', label: T('ICS：扫描库内全部 .ics', 'ICS: scan every .ics in the vault'), type: 'boolean', help: T('打开后忽略上面的清单，一次性读全库（文件多时首次刷新会变慢）', 'Ignores the list above and reads every .ics in the vault (slower with many files)') }),
+          adv({ key: 'sourceFestivals', label: T('数据来源：农历节日', 'Source: lunar festivals'), type: 'boolean' })
+        ];
+        PERIOD_TYPES.forEach(function (type) {
+            var pn = pcap(type);
+            var name = L(PERIOD_LABELS[type]);
+            // 启用开关始终显示；路径 / 模板 / 标题 / 角标颜色由设置页按开关状态决定是否出现
+            fields.push({ key: 'period' + pn + 'On', label: name + T('：启用', ': enabled'), type: 'boolean', help: T('打开后才会出现该周期的保存位置与模板设置', 'Turn on to reveal the location and template settings for this period') });
+            fields.push(adv({
+              key: 'period' + pn + 'Path',
+              label: name + T('：保存位置', ': location'),
+              type: 'text',
+              placeholder: PERIOD_DEFAULTS[type].path,
+              help: T('相对库根；可用 {YYYY} {YY} {MM} {M} {DD} {D} {WW} {Q}，末段可省略 .md', 'Relative to the vault root; tokens {YYYY} {YY} {MM} {M} {DD} {D} {WW} {Q}; .md is optional')
+            }));
+            fields.push(adv({ key: 'period' + pn + 'Template', label: name + T('：模板文件', ': template file'), type: 'text', placeholder: T('留空只写标题', 'Empty = title only'), help: T('相对库根，支持同样的 token', 'Relative to the vault root, same tokens') }));
+            fields.push(adv({ key: 'period' + pn + 'Title', label: name + T('：标题格式', ': title format'), type: 'text', placeholder: PERIOD_DEFAULTS[type].title }));
+            fields.push(adv({ key: 'period' + pn + 'Color', label: name + T('：角标颜色', ': badge colour'), type: 'select', options: PALETTE.map(function (p) { return [p.id, L(p.label)]; }) }));
+          });
+        return fields.filter(function (f) { return !!f; });
+      }
+
+      // 宿主内联表单只留三项最基础的设置：宿主 schema 没有分组能力，
+      // 与其在设置页平铺五十行，不如把入口收窄，完整设置在插件自己的标签页里。
+      function buildSettingsSchema() {
+        if (!ctx.settings || !ctx.settings.defineSchema) return;
+        var fields = settingsFields().filter(function (f) {
+          return HOST_SCHEMA_KEYS.indexOf(f.key) >= 0;
+        });
+        // 语言变了 label 要跟着换，所以签名里带上语言
+        var sig = lang() + '|' + fields.map(function (f) { return f.key; }).join(',');
+        if (sig === lastSchemaSig) return;
+        lastSchemaSig = sig;
+        ctx.settings.defineSchema(fields);
+      }
+      buildSettingsSchema();
+
+      // ---------------------------------------------------------------------
+      // 设置页（自建）：宿主 schema 没有分组能力，横向标签在这里实现。
+      // 控件直接读写 ctx.settings，与宿主那三项共用同一份数据。
+      // ---------------------------------------------------------------------
+      var setTab = 'basic';
+
+      function settingVisible(key) {
+        if (key === 'customFontSize') return settings.fontMode === 'custom';
+        if (key === 'accentColor') return settings.colorMode === 'single';
+        if (key === 'holidayPack') return settings.showHolidays !== false;
+        if (key === 'icsSources' || key === 'icsAutoScan') return settings.sourceIcs !== false;
+        if (key === 'periodAnchor') return anyPeriodOn();
+        var m = /^period(Week|Month|Quarter|Year)(Path|Template|Title|Color)$/.exec(key);
+        if (m) return periodOn(PERIOD_BY_CAP[m[1]]);
+        return true;
+      }
+
+      // 切换这些键会改变可见字段集合，需要重画整页；其余键只更新值，避免输入时掉焦点
+      function settingAffectsLayout(key) {
+        return key === 'language' || key === 'showHolidays' || key === 'fontMode' ||
+          key === 'colorMode' || key === 'sourceIcs' ||
+          /^period(Week|Month|Quarter|Year)On$/.test(key);
+      }
+
+      function settingPageFields() {
+        var byKey = {};
+        settingsFields().forEach(function (f) { byKey[f.key] = f; });
+        return SET_GROUP_KEYS[setTab].map(function (k) { return byKey[k]; })
+          .filter(function (f) { return !!f && settingVisible(f.key); });
+      }
+
+      function settingValueOf(f) {
+        var v = settings[f.key];
+        return v === undefined || v === null ? DEFAULTS[f.key] : v;
+      }
+
+      function settingControl(f, commit) {
+        var box = el('div', 'mc-set-ctl');
+        var v = settingValueOf(f);
+        var input;
+        if (f.type === 'boolean') {
+          input = el('input', 'mc-set-check');
+          input.type = 'checkbox';
+          input.checked = !!v;
+          input.addEventListener('change', function () { commit(f.key, input.checked); });
+          box.append(input);
+          return box;
+        }
+        if (f.type === 'select') {
+          input = el('select', 'mc-set-input mc-set-select');
+          (f.options || []).forEach(function (pair) {
+            var o = el('option', null, pair[1]);
+            o.value = pair[0];
+            if (String(pair[0]) === String(v)) o.selected = true;
+            input.append(o);
+          });
+          input.addEventListener('change', function () { commit(f.key, input.value); });
+          box.append(input);
+          return box;
+        }
+        if (f.type === 'number') {
+          input = el('input', 'mc-set-input mc-set-num');
+          input.type = 'number';
+          if (f.min != null) input.min = String(f.min);
+          if (f.max != null) input.max = String(f.max);
+          input.value = v == null ? '' : String(v);
+          input.addEventListener('change', function () {
+            var n = parseInt(input.value, 10);
+            if (isNaN(n)) { input.value = String(settingValueOf(f)); return; }
+            if (f.min != null) n = Math.max(f.min, n);
+            if (f.max != null) n = Math.min(f.max, n);
+            input.value = String(n);
+            commit(f.key, n);
+          });
+          box.append(input);
+          return box;
+        }
+        if (f.type === 'textarea') {
+          input = el('textarea', 'mc-set-input mc-set-area');
+          input.rows = f.rows || 4;
+          if (f.placeholder) input.placeholder = f.placeholder;
+          input.value = v == null ? '' : String(v);
+          input.addEventListener('change', function () { commit(f.key, input.value); });
+          box.append(input);
+          return box;
+        }
+        input = el('input', 'mc-set-input');
+        input.type = 'text';
+        if (f.placeholder) input.placeholder = f.placeholder;
+        input.value = v == null ? '' : String(v);
+        input.addEventListener('change', function () { commit(f.key, input.value); });
+        box.append(input);
+        return box;
+      }
+
+      function settingRow(f, commit) {
+        var row = el('div', 'mc-set-row');
+        // 多行输入的行高由控件决定，标签跟着顶对齐才不会浮在中间
+        if (f.type === 'textarea') row.classList.add('mc-set-row-tall');
+        var lab = el('div', 'mc-set-label');
+        lab.append(el('span', 'mc-set-name', f.label));
+        if (f.help) {
+          var hint = el('span', 'mc-set-help', '?');
+          hint.title = f.help;
+          lab.append(hint);
+        }
+        row.append(lab, settingControl(f, commit));
+        return row;
+      }
+
+      function renderSettingsPage(container) {
+        container.classList.add('mc-root', 'mc-set-page');
+        applyFont(container);
+        refreshLang();
+
+        function commit(key, value) {
+          settings[key] = value;
+          var patch = {};
+          patch[key] = value;
+          try {
+            if (ctx.settings && ctx.settings.set) {
+              var p = ctx.settings.set(patch);
+              if (p && p.catch) p.catch(report);
+            }
+          } catch (e) { report(e); }
+          if (key === 'language') {
+            refreshLang();
+            lastSchemaSig = '';
+            buildSettingsSchema();
+          }
+          applyFont(container);
+          if (settingAffectsLayout(key)) draw();
+          // 值可能影响读盘范围（数据源、周期笔记、ICS 清单），统一重建一次
+          void rebuild();
+        }
+
+        function draw() {
+          container.replaceChildren();
+          var head = el('div', 'mc-set-head');
+          head.append(el('div', 'mc-set-title', T('日历与任务 · 设置', 'Calendar & Tasks · Settings')));
+          var back = el('button', 'mc-set-back', T('返回日历', 'Back to calendar'));
+          back.type = 'button';
+          back.addEventListener('click', function () {
+            if (ctx.views && ctx.views.open) ctx.views.open('calendar');
+          });
+          head.append(back);
+          container.append(head);
+          container.append(el('div', 'mc-set-note', T(
+            '宿主设置页只保留界面语言、默认视图与每周第一天；其余设置都在这里，改动即时保存。没启用的分组里，相关项不会出现。',
+            'The host settings page keeps only language, default view and week start; everything else lives here and saves immediately. Items only appear when their parent switch is on.'
+          )));
+
+          var tabs = el('div', 'mc-set-tabs');
+          SET_TABS.forEach(function (t) {
+            var b = el('button', 'mc-set-tab' + (t.id === setTab ? ' is-on' : ''), L(t.label));
+            b.type = 'button';
+            b.addEventListener('click', function () { setTab = t.id; draw(); });
+            tabs.append(b);
+          });
+          container.append(tabs);
+
+          var body = el('div', 'mc-set-body');
+          var list = settingPageFields();
+          if (!list.length) body.append(el('div', 'mc-set-empty', T('这一组当前没有可调项', 'Nothing to configure in this group')));
+          list.forEach(function (f) { body.append(settingRow(f, commit)); });
+          container.append(body);
+        }
+
+        draw();
+        return function () { /* 无外部句柄需要释放 */ };
       }
 
       calState.view = settings.defaultView || 'month';
@@ -3349,6 +4333,17 @@
         }));
       }
 
+      if (ctx.views && ctx.views.register) {
+        addCleanup(ctx.views.register({
+          id: 'calendar-settings',
+          name: T('日历设置', 'Calendar settings'),
+          icon: 'settings',
+          render: renderSettingsPage,
+          canGoBack: function () { return false; },
+          onBack: function () { return false; }
+        }));
+      }
+
       if (ctx.ui && ctx.ui.panel) {
         addCleanup(ctx.ui.panel({
           id: 'day-planner',
@@ -3388,6 +4383,7 @@
 
       if (ctx.ui && ctx.ui.command) {
         ctx.ui.command({ id: 'open-calendar', name: T('打开日历与任务', 'Open Calendar & Tasks'), run: function () { ctx.views.open('calendar'); } });
+        ctx.ui.command({ id: 'calendar-settings', name: T('日历：打开设置', 'Calendar: open settings'), run: openSettingsView });
         ctx.ui.command({ id: 'open-day-planner', name: T('打开今日 Timeline', 'Open Today Timeline'), run: function () {
           if (ctx.ui.openPanel) ctx.ui.openPanel('day-planner');
           else ctx.ui.notice(T('请在右栏空白处右键勾选「今日 Timeline」', 'Right-click the right sidebar and enable "Today Timeline"'));
@@ -3432,8 +4428,12 @@
           settings = Object.assign({}, settings, (await ctx.settings.get()) || {});
           settings.hiddenSources = settings.hiddenSources || {};
           parserSettings = settings;
+          // 改了 ICS 清单就允许重新告警一次，否则修好又填错时静默失败
+          icsWarned = {};
           // 语言设置可能在这次变更里被改，重算后再重建，文案与默认标题一起跟上
           refreshLang();
+          // 开关类改动会改变要渲染的字段集合（如关闭年记 → 其路径项消失），重新声明一次
+          buildSettingsSchema();
           await rebuild();
         }));
       }

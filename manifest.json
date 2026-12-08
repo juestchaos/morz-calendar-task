@@ -1,8 +1,8 @@
 {
   "id": "morz-calendar-tasks",
   "name": "日历与任务 Calendar & Tasks",
-  "version": "0.3.5",
-  "description": "Morz 原生日历与任务插件：放大日历、农历与节日、彩色任务块与重叠分栏、Day Planner 日视图、多语法任务兼容与写回；界面跟随 Morz 中英文自动切换。",
+  "version": "0.3.7",
+  "description": "Morz 原生日历与任务插件：放大日历、农历与节日、彩色任务块与重叠分栏、Day Planner 日视图、多语法任务兼容与写回；本地 ICS 订阅（文件清单可配）；周/月/季/年周期笔记（路径与模板可配、未排期任务自动落位）；界面跟随 Morz 中英文自动切换。",
   "author": "PKMer",
   "sdk": 1,
   "main": "main.js",
