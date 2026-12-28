@@ -1,227 +1,228 @@
-<p align="center"><img src="icon.svg" width="96" alt="日历与任务"></p>
+<p align="center"><img src="icon.svg" width="96" alt="Calendar & Tasks"></p>
 
-# 日历与任务 · Calendar & Tasks
+# Calendar & Tasks
 
-简体中文 | [English](README.en.md)
+English | [简体中文](README.zh-CN.md)
 
-Morz 原生插件：把日历视图放大到可用尺寸，支持农历与节日、彩色任务块、重叠任务分栏、Day Planner 日视图，并按 Tasks 语法读写任务，同时消费 Morz 宿主 TaskEntry 结构化字段（scheduled / deadline / priority / state / indent），识别原生 SCHEDULED: / DEADLINE: / priority:: 与多行元数据写法，宿主 state 优先于 checked，进行中任务归入「进行中」列；另有周 / 月 / 季 / 年周期笔记，其中的未排期任务自动落到周期某一天。
+A native Morz plugin: enlarges the calendar view to a usable size, with lunar dates and festivals, coloured task blocks, lane splitting for overlapping tasks, a Day Planner day view, and Tasks-syntax task read/write, while consuming Morz host TaskEntry structured fields (scheduled / deadline / priority / state / indent) and recognising native SCHEDULED: / DEADLINE: / priority:: and multi-line metadata; host state takes precedence over checked, and in-progress tasks land in the "In progress" column. It also provides weekly / monthly / quarterly / yearly periodic notes whose undated tasks land on a day of that period.
 
-- 插件 id：`morz-calendar-tasks`
-- 仓库：`juestchaos/morz-calendar-task`
-- 作者：PKMer
-- 版本：5.11.0
+- Plugin id: `morz-calendar-tasks`
+- Repository: `juestchaos/morz-calendar-task`
+- Author: PKMer
+- Version: 5.12.0
 
-## 安装
+## Installation
 
-**插件市场**：搜索「日历与任务」安装。
+**Plugin marketplace**: search for "Calendar & Tasks" and install.
 
-**手动安装**：把 `manifest.json` 与 `main.js` 放进 `<库>/.morz/plugins/morz-calendar-tasks/`，在 设置 → 第三方插件 中启用。
+**Manual**: copy `manifest.json` and `main.js` into `<vault>/.morz/plugins/morz-calendar-tasks/`, then enable it in Settings → Third-party plugins.
 
-**从仓库安装**：设置 → 第三方插件 → 从仓库安装，输入 `juestchaos/morz-calendar-task`。
+**From repository**: Settings → Third-party plugins → Install from repository, enter `juestchaos/morz-calendar-task`.
 
-## 视图
+## Views
 
-| 视图 | 说明 |
+| View | Description |
 | --- | --- |
-| 月 | 整月网格，农历、节日、任务条；可切换标准/紧凑密度；左列可显示周号与周记图标 |
-| 周 | 7 列时间轴，按时段铺任务块 |
-| 日 / 3 日 | 单日与连续 3 日时间轴，支持圈选空白时段直接建任务 |
-| 议程 | 按天分组，保留农历、节日与空日程提示 |
-| 列表 | 扁平连续清单，日期作为行内前缀，不按天占位 |
-| 甘特 | 横向条带，按时长铺开，便于看跨天与长时段任务 |
-| 看板 | 全库任务即卡片；多视图各有独立筛选与分栏维度，规则列自动归类；卡片仅通过 6 点圆点手柄拖动改状态（整卡不可拖），列内可排序；卡片右键菜单含状态 / 优先级 / 颜色、`来源`（直达源笔记）与「删除任务」，仅当看板存在非状态列时才出现「移动到列」（只列 date / tag / priority 列，不再与状态区重复）；列与卡片配色走宿主语义变量并跟随深浅主题，支持 WIP 上限与列序调整；设置页「看板」标签按看板配置多目录 / 多 #tag、任一或全部命中、任务层级与默认排序，目录与 #tag 用多选 chip 选择器（搜索 + 目录树勾选 + #tag 建议）；允许删空最后一个看板并显示空态 |
+| Month | Full-month grid with lunar dates, festivals and task bars; normal / compact density; the left column can show week numbers and weekly-note icons |
+| Week | 7-column timeline laying out task blocks by time slot |
+| Day / 3-day | Single-day and 3-day timelines; drag across empty slots to create tasks |
+| Agenda | Grouped by day, keeping lunar dates, festivals and empty-day hints |
+| List | Flat continuous list with the date as an inline prefix, without per-day spacing |
+| Gantt | Horizontal bars sized by duration, convenient for multi-day and long tasks |
+| Board | Board mode is entered through the leftmost segmented switch `Calendar | Board` in the toolbar (the active mode is highlighted, the view dropdown lists calendar views only, and switching back returns to the last calendar view); every task in the vault as a card; each board view has its own filter and grouping dimension, rule columns classify automatically; cards change status only by dragging the 6-dot grip handle (the whole card is not draggable) and can be reordered within a column; the card context menu offers status / priority / colour, `Source` (jump to the source note) and "Delete task", and shows "Move to column" only when the board has non-status columns (date / tag / priority columns only, no longer duplicated with the status section); column and card colours use host semantic variables and follow light/dark themes, with WIP limits and column reordering; the Settings → Board tab configures multiple included / excluded folders and #tags, tag match (any / all), task levels and default sorting per board, with multi-select chip pickers for folders and #tags (search + folder tree checkboxes + #tag suggestions); deleting the last board is allowed and leaves an empty state |
 
-所有视图共用一条单行工具行，按作用域分段：左侧状态段精简为只显示结果数「N 项 / N results」（`is-compact`），结果数只显示这一处，不再显示「✓ 预设名 ⇅ N 项」；有搜索 / 标签 / 状态筛选时，筛选激活态与 `.mc-tn-filterbadge` 徽标改挂在 `Filter` 按钮上（Filter 带 `is-on` 高亮，关键词取前 8 字，悬停看完整条件）。导航段是配置层：「视图」组标签后依次为视图预设标签与 `＋`（新建预设）；看板态下用分隔线另起「看板」组，放看板视图标签与 `＋`；视图预设标签与看板视图标签支持右键或双击打开管理浮层：改名 / 复制 / 删除，视图预设至少保留一项，看板视图可全部删空（删空后看板区显示空态与「＋ 新建看板」入口），删除看板视图时解绑引用它的预设 `boardId`。看板视图新建与管理浮层均提供包含 / 排除目录前缀、包含 / 排除 #tag、标签匹配（任一 / 全部）与任务层级六项范围设置（目录与 #tag 为多选 chip 选择器：可搜索并直接勾选目录树，输入 #tag 时给出候选建议；留空回落全局设置）；设置页「看板」标签提供逐看板可视化管理；范围过滤仍由 boardScopeOf / boardFilter 执行。导航段末尾是 `◧` 双栏切换按钮；在看板 / 甘特视图点击 `◧` 或按 `Shift+S` / `Alt+S` 会自动切到 list 并开启双栏，主动切回看板 / 甘特时清除双栏假态。右侧工具段先是「显示」组：`↕ 排序` / `▽ 筛选` / `☰ 属性` / 搜索框（英文界面为 `↕ Sort` / `▽ Filter` / `☰ Properties`），再由分隔线与行尾创建段隔开；创建段只有 `+ 新建`（内容层唯一主创建，英文为 `+ New`），不再有「创建」组标签。结构层的 `＋ 列` 与看板范围筛选回到列区尾部「列」组，单元格层的加卡留在列头。排序 / 筛选 / 属性 / 搜索只影响显示，不写回笔记。视图预设标签用来切换已命名的整套显示配置（视图、排序、属性、筛选与看板视图 `boardId`）。
+All views share a single-row toolbar segmented by scope: the left status segment is reduced to the result count "N items / N results" (`is-compact`), shown only here, no longer "✓ preset ⇅ N items"; when search / tag / status filters are active, the active state and the `.mc-tn-filterbadge` badge attach to the Filter button (highlighted with `is-on`, keyword truncated to 8 chars, hover shows the full condition). The navigation segment is the configuration layer: a "Views" group label followed by view preset tabs and `+` (new preset); in board mode a separator starts a "Boards" group holding board tabs and `+`; preset and board tabs open a management popover on right-click or double-click: rename / duplicate / delete — at least one view preset is always kept, while board views can all be deleted (the board area then shows an empty state with a "+ New board" entry), and deleting a board view unlinks the `boardId` of presets that reference it. The board creation and management popovers both offer six scope settings: included / excluded folder prefixes, included / excluded #tags, tag match (any / all) and task levels (folder and #tag use multi-select chip pickers: search and tick the folder tree directly, and #tag input shows suggestions; empty falls back to the global setting); the Settings → Board tab provides per-board visual management; scope filtering is still executed by boardScopeOf / boardFilter. At the end of the navigation segment is the `◧` split toggle; clicking `◧` or pressing `Shift+S` / `Alt+S` in board / Gantt views switches to list and enables the split, and switching back to board / Gantt clears the split state. The right tool segment starts with a "Display" group: `↕ Sort` / `▽ Filter` / `☰ Properties` / Search (Chinese UI: `↕ 排序` / `▽ 筛选` / `☰ 属性`), separated by a divider from the trailing create segment, which contains only `+ New` (the single content-layer create, `+ 新建` in Chinese UI) with no extra "Create" group label. Structure-layer `+ Column` and board scope filtering live in the "Columns" group at the end of the column area; the cell-layer add-card stays in the column header. Sort / Filter / Properties / Search only affect display and never write back to notes. View preset tabs switch whole named display configurations (view, sort, properties, filter and board `boardId`).
 
-## 功能
+## Features
 
-| 类别 | 能力 |
+| Category | Capability |
 | --- | --- |
-| 日历 | 农历（含闰月，走宿主 `Intl` 中国历法；中英文界面统一以中国农历的中文月+日显示，如「十一月初三」，不再输出 L11/3 这类缩写）、常见国家/地区节日包、回到今天、缩放字号 |
-| 节日地区 | 中国大陆 / 中国香港 / 中国台湾 / 国际 / 关闭 |
-| 任务块 | 按 `#标签` 或来源自动配色、可手动改色与浓度、整块渲染不切分隔线、点击文字进入原笔记；完成状态只由勾选框切换，点击或双击块体本身不再切换 |
-| 重叠任务 | 自动分栏并排（预留边界），列宽与间距可调 |
-| 拖拽编辑 | 拖动块体改时间，拖动上下边界改时长；松手即更新（内存先行 + 异步落盘） |
-| 侧栏工作台 | 右栏「今日工作台」：快捷输入行、今天/逾期/未排期计数与分组、就地勾选完成与改期、点击卡片跳回原笔记；缩进子任务跟随父级分组显示，不改写源行日期；勾选在捕获阶段 mouseup 触发（兼容宿主不派发 click），计数器与渲染行同源去重，全部模式下提供独立已完成分组（不受全局 showCompleted 影响），任务文字在 --mc-wb-strip:34px 轨道，勾选框圆心与所在层级竖线同轴；多级任务逐级缩进 16px 并绘制父子连接线（竖线后续有兄弟时贯穿整行、末子收口在拐点，L 形拐角为 6px 圆角），悬停或聚焦某行时只高亮「根 → 当前行」这一条路径的行与连线（兄弟与子孙不高亮）；完成状态只由勾选框切换，点击或双击行主体不再切换；「今天」筛选额外显示今日已完成分组，今天计数只算未完成；无 #标签且未完成的任务块按「路径 + 核心标题」稳定哈希在 7 色调色板中取色（同一任务重启后颜色不变、不同任务不再全是同一种颜色，已完成仍为灰，统一颜色模式不受影响） |
-| 多语法 | 兼容 Tasks 语法日期字段、优先级、循环标记、完成标记与缩进子任务 |
-| 数据源 | 任务行 / 日记时间块 / 笔记属性任务 / 本地 ICS / 农历节日，可分别开关；ICS 读哪些文件由设置逐行指定 |
-| 创建 | 月/周/日视图圈选或点空白创建；双栏右栏点击日期列空白也可在该日创建；浮出的创建栏用图标按钮（✓ 创建 / ✕ 取消），默认建任务并写回时间字段，不跳转（设置可选）；重绘（如容器尺寸变化）时保留创建栏与已输入文字、焦点与选区；创建成功 / 失败均有提示，宿主无日记路径时回落到目标笔记或日记目录；带时段的任务行（如 `17:45 - 18:00 标题 ⏳ 日期`）由日记正文直接解析并与宿主任务索引按 1 基 path:line 合并，索引延迟或条目缺时段时仍显示时间块、工作台也不重复；创建成功后立即以本地乐观事件注入当前视图与工作台，不等宿主任务索引刷新或回读落盘（真实事件到达后自动去重退出），不必重启 Morz 即可看到新任务 |
-| 退出 | 视图头右上角 ✕ 或 `Esc` 关闭视图；点击侧栏笔记时自动让位给编辑器（可关）；输入框内、输入法组合态（isComposing）或关闭弹层 / 创建栏时的 `Esc` 不会顺手关掉视图，刚从弹层关闭后的 360ms 内连按 `Esc` 也不再升级为关视图；由插件自己打开来源笔记后，延迟到达的同路径变化不再触发让位关闭 |
-| 完成 | 块与月历条目的勾选框直接写回笔记的 `- [ ]` / `- [x]`，两边状态一致；完成状态只由勾选框（或键盘空格 / x）切换，点击或双击卡片主体不再切换 |
-| 删除 | 右键任务块 → 删除任务（二次确认按钮显示「确认删除？/ Confirm?」，子项一并删除）；看板卡片右键菜单同样提供「删除任务」（二次确认按钮同样为「确认删除？/ Confirm?」）；删空最后一个看板后看板区显示空态与「＋ 新建看板」 |
-| 高度自适应 | 月历六行均分容器高度，时间轴行高按可用空间算（20–72px），日/3 日/周视图一屏内不出滚动条；窗口变化自动重算 |
-| 溢出显示 | 月格放不下时按实测高度显示前几条，其余折成 `+N`；悬停或点 `+N` 弹出当天全部任务，点条目直接打开源笔记 |
-| 进日视图 | 月历里同一格连点两下（320ms 内）切到该日日视图，月格单点仍是新建任务 |
-| 界面语言 | 跟随 Morz 的中文 / English 自动切换全部界面文案、星期与节日名、工具行按钮与菜单；也可在设置里锁定其中一种；农历固定以中国农历中文月+日显示；另提供英文 README（README.en.md） |
-| 周数列 | 月历最左一列按**行**显示该周 ISO 周数（不是每格重复），跨年自动从 53 回绕到 1 |
-| 周期笔记 | 周 / 月 / 季 / 年各一套路径、模板、标题格式与角标色；表头面包屑 `2026 ▸ Q4 ▸ 12月 ▸ W50` 一键打开或新建；周期笔记里的无日期任务按锚点落到末日（默认）或首日，带 `W50` / `M12` / `Q4` / `Y26` 角标；拖到别的日期即迁出到当日日记 |
-| 周节双热区 | 月历左列：整格单击进该周周视图，格内文档图标单击打开或新建该周周记，两个动作互不触发 |
-| 看板拖卡 | 拖卡改状态只走卡片头部 6 点圆点手柄（`.mc-bd-grip`，纯 CSS 绘制，无外部图标）：整卡不再发起拖拽，按住手柄后 `setPointerCapture` 锁定指针流，由独立状态机追踪目标列，松手调 `boardDrop` 写回；`window` 捕获阶段拦截卡片 `dragstart`（列头拖动放行），列头重排、点击、勾选与跳转源行不受影响；右键「移动到列」为等价路径；右键改状态 / 优先级 / 颜色以 `vault.read` / `vault.write` 为准，源行未变化或找不到源行时给出明确提示，只读卡片显示锁定提示；派生规则列（如「逾期」）按归类维度自动推导写回——状态 / 日期 / 标签 / 优先级，`__none` 未分组列仍不可拖入 |
-| 统一视图工具行 | 所有视图顶部共用一条单行工具行，按作用域分段：状态段精简为只显示结果数「N 项 / N results」（`is-compact`，结果数只显示一处），不再显示「✓ 预设名 ⇅ N 项」；筛选激活态与 `.mc-tn-filterbadge` 徽标改挂在 `Filter` 按钮上（Filter 带 `is-on` 高亮）；导航段是配置层，「视图」组标签后放视图预设标签与 `＋`（新建整套显示配置：视图类型、排序、属性、筛选与看板视图，存于设置 `viewPresets`），看板态下用分隔线与「看板」组标签另起一组放看板视图标签与 `＋`，点击即切换看板并把当前预设的 `boardId` 指向它；视图预设标签与看板视图标签支持右键或双击打开管理浮层：改名 / 复制 / 删除，视图预设至少保留一项，看板视图可全部删空（删空后看板区显示空态与「＋ 新建看板」入口），删除看板视图时解绑引用它的预设 `boardId`；看板视图新建与管理浮层（新建浮层加宽至 400–460px）均提供包含 / 排除目录前缀、包含 / 排除 #tag、标签匹配（任一 / 全部）与任务层级六项范围设置（目录与 #tag 为多选 chip 选择器：可搜索并直接勾选目录树，输入 #tag 时给出候选建议；留空回落全局设置）；设置页「看板」标签提供逐看板可视化管理；范围过滤仍由 boardScopeOf / boardFilter 执行；末尾是 `◧` 双栏切换按钮；在看板 / 甘特视图点击 `◧` 或按 `Shift+S` / `Alt+S` 会自动切到 list 并开启双栏，主动切回看板 / 甘特时清除双栏假态；工具段的「显示」组是 排序 / 筛选 / 属性 / 搜索（Sort / Filter / Properties / Search，文案随界面语言，按钮带 data-tn-act 稳定标记），经分隔线接行尾创建段的 `+ 新建` / `+ New`（内容层唯一主创建），不再有「创建」组标签；结构层的 `＋ 列` 与看板范围筛选回到列区尾部「列」组，单元格层加卡留在列头 |
-| 双栏并排 | 点工具行 `◧` 或按 `Shift+S` / `Alt+S` 开启；在看板 / 甘特视图触发时自动切到 list 并开启双栏：左栏为任务清单，每行是可点击的完成圆点与可点击跳转源行的标题、四列紧凑属性（日期 / 优先级 / 标签 / 文件）；左右栏状态行均精简为 N 项 / N results（is-compact）；右栏为七日日历，含全天行、任务块（每天最多 4 块，超出折成 `+N`）、今日当前时刻红点，以及 `‹` / `›` 翻周与「今天」回到本周；中间可拖拽分隔条调整左右比例（30%–70%）；左右两栏各有独立状态行（均精简为 N 项 / N results，is-compact）；窄窗 900px 以下上下堆叠，620px 以下隐藏属性列 |
-| 紧凑属性行 | 议程 / 列表每行行尾按 `Properties` 开关显示属性条，固定九列对齐：日期 / 优先级 / 标签 / 文件 / 状态 / 子任务 / 项目 / 优先级点 / 完成数（未开启的属性留空列位，其余列仍对齐）；议程 / 列表顶部另有周历条，按每天任务数显示 1–3 个密度点（黄 / 橙 / 红三档），可 `‹` / `›` 翻周、「今天」回到本周，点击某天按天过滤（再点一次取消）；议程日头带主题色日期徽标，含描述的行尾带 ⓘ 标记 |
-| 时间轴 | 周 / 日 / 3 日时间轴顶部常驻全天行（无时刻任务落在对应日期列）；今天在可见范围内时画当前时刻红线，左端带圆点 |
-| 任务级快捷键 | `?` 快捷键帮助；`J` / `K`（或 `↓` / `↑`）移到下 / 上一个任务；`X` 切换完成（同步笔记）；`S` 循环状态（待办 → 进行中 → 已完成 → 已取消）；`Shift+S` / `Alt+S` 切换双栏（window 捕获阶段处理，不触发状态循环）；`P` 循环优先级（无 → 高 → 中 → 低）；`D` 改期（今天 / 明天 / 顺延 1 天 / 下周）；`Enter` 打开来源笔记；`Escape` 关闭弹层 / 清除焦点；写回重建后焦点按来源行恢复 |
+| Calendar | Lunar dates (including leap months, via the host's `Intl` Chinese calendar), common country/region festival packs, jump to today, font scaling |
+| Festival region | Mainland China / Hong Kong, China / Taiwan, China / International / Off |
+| Task blocks | Automatic colouring by `#tag` or source, manual colour and opacity, blocks rendered whole without splitting lines, click the text to open the source note; completion is toggled only by the checkbox — clicking or double-clicking the block body no longer changes it |
+| Overlap | Automatic side-by-side lanes (with a boundary gutter), adjustable width and gap |
+| Drag editing | Drag a block to change time, drag its top/bottom edge to change duration; changes apply on release (optimistic in memory + async write) |
+| Sidebar workbench | "Today Workbench" in the right sidebar: quick-entry row, today / overdue / unscheduled counters and groups, inline complete and reschedule, click a card to jump to its source note; nested subtasks follow the parent's group without rewriting source dates; checking fires on capture-phase mouseup (works even when the host does not dispatch click), counters and rendered rows share one source and are de-duplicated, and an independent Completed group is provided in All mode (unaffected by global showCompleted); task text uses a 34px `--mc-wb-strip` track, and each check circle is centred on the vertical guide of its level; multi-level tasks indent 16px per level with drawn parent–child connectors (a vertical runs through when a later sibling follows and closes at the elbow for the last child; the L-shaped elbow is rounded at 6px), and hovering or focusing a row highlights only the path from the root to that row (its rows and connectors) in the accent colour, leaving siblings and descendants unhighlighted; completion is toggled only by the checkbox — clicking or double-clicking the row body no longer changes it; the Today filter adds a Completed group for today's completed tasks, while the Today counter counts only unfinished ones; untagged, unfinished task blocks are coloured by a stable hash of path + core title over a 7-colour palette (same task keeps its colour across restarts, different tasks are no longer all one colour; completed tasks stay slate and single-colour mode is unaffected) |
+| Mode switch | A segmented `Calendar | Board` switch sits at the far left of the toolbar in both modes: the active segment is highlighted (`is-on` + `aria-pressed`), the view dropdown lists only calendar views (month / week / day / 3 days / agenda / list / Gantt), and in board mode the prev / today / next / new buttons and the dropdown are hidden while the switch and settings stay; clicking Calendar returns to the last calendar view before entering the board; toolbar buttons lock their padding and box model (CSS `!important` plus inline `!important`) so host styles can no longer squeeze the labels against the rounded border |
+| Multi-syntax | Compatible with Tasks date fields, priorities, recurrence markers, done markers and indented subtasks |
+| Data sources | Task lines / daily-note time blocks / note-property tasks / local ICS / lunar festivals, each toggleable; which ICS files to read is listed in settings |
+| Creation | Create by dragging on empty slots or clicking blank space in month / week / day views; clicking a blank day column in the split view's right pane also creates on that date; the floating create bar uses icon buttons (✓ create / ✕ cancel), creates a task by default and writes time fields without navigating away (optional in settings); the bar survives redraws (e.g. container resize) keeping typed text, focus and selection; success and failure both show a notice, and when the host provides no daily path it falls back to the inbox note or the daily folder; timed task lines (e.g. `17:45 - 18:00 Title ⏳ date`) are parsed directly from the daily note and merged with the host task index by 1-based path:line, so time blocks still render and the workbench shows them once even when the index lags or drops the time; after creating a task it is immediately injected into the current view and workbench as a local optimistic event, without waiting for the host task index or a read-back from disk (de-duplicated automatically once the real event arrives), so no Morz restart is needed to see it |
+| Closing | Close the view via ✕ at the top-right of the view header or `Esc`; opening a note from the sidebar yields the area back to the editor (can be disabled) |
+| Completion | Checkboxes on blocks and month bars write back to the note's `- [ ]` / `- [x]`, keeping both sides in sync; completion is toggled only by the checkbox (or Space / x on the keyboard) — clicking or double-clicking the card body no longer changes it |
+| Deletion | Right-click a task block → Delete task (the second-step confirm button reads "Confirm?" and subtasks are removed too); the board card context menu also offers "Delete task" (its second-step confirm button also reads "Confirm?"); when the last board is deleted the board area shows an empty state with "+ New board" |
+| Height adaptation | Six month rows share the container height evenly, timeline row height is computed from available space (20–72px), and day / 3-day / week views fit without scrollbars; recalculated on resize |
+| Overflow | Month cells show as many items as measured height allows and fold the rest into `+N`; hover or click `+N` to pop up all tasks for that day and click an item to open the source note |
+| Go to day view | Double-click within the same cell in the month view (within 320ms) to open that day's day view; a single click still creates a task |
+| Interface language | Follows Morz's Chinese / English setting for all UI strings, weekday names and festival names; can also be locked to either language in settings |
+| Week-number column | The leftmost month column shows the ISO week number per row (not repeated per cell), wrapping from 53 to 1 across years |
+| Periodic notes | Weekly / monthly / quarterly / yearly notes each have their own location, template, title format and badge colour; the header breadcrumb `2026 ▸ Q4 ▸ December ▸ W50` opens or creates the note in one click; undated tasks in a periodic note land on the period's last day (default) or first day as an anchor, carrying a `W50` / `M12` / `Q4` / `Y26` badge; dragging one to another date moves it out to that day's daily note |
+| Dual hotspots | Month left column: clicking the cell opens the week view, clicking the document icon opens or creates that week's note; the two never trigger each other |
+| Board dragging | Changing status by dragging only works from the 6-dot grip handle in the card header (`.mc-bd-grip`, pure CSS, no external icons): the whole card no longer initiates dragging; holding the grip captures the pointer via `setPointerCapture` and an independent state machine tracks the target column, calling `boardDrop` on release; card `dragstart` is intercepted at the window capture phase (column-header dragging still allowed), so column reordering, clicking, checking and jumping to the source row are unaffected; right-click "Move to column" is the equivalent path; right-click status / priority / colour write-backs use `vault.read` / `vault.write`, with clear notices when the source line is unchanged or missing, and read-only cards show a lock hint; derived rule columns (e.g. "Overdue") back-solve and write the dimension — status / date / tag / priority; the `__none` ungrouped column still rejects drops |
+| Unified toolbar | All views share one single-row toolbar segmented by scope: the status segment is reduced to the result count "N items / N results" (`is-compact`, shown once), no longer "✓ preset ⇅ N items"; active filter state and the `.mc-tn-filterbadge` badge attach to the Filter button (highlighted with `is-on`); the navigation segment is the configuration layer with a "Views" group label followed by view preset tabs and `+` (new full display configuration: view type, sort, properties, filter and board view, stored in the `viewPresets` setting); in board mode a separator and a "Boards" group label start a group with board tabs and `+`, clicking switches the board and points the preset's `boardId` at it; preset and board tabs open a management popover on right-click or double-click: rename / duplicate / delete — at least one view preset is kept, board views can all be deleted (the board area then shows an empty state with "+ New board"), and deleting a board view unlinks presets' `boardId`; board creation and management popovers (the creation popover widened to 400–460px) all provide included / excluded folder prefixes, included / excluded #tags, tag match (any / all) and task levels as multi-select chip pickers (search + folder tree checkboxes + #tag suggestions; empty falls back to global); the Settings → Board tab manages each board visually; scope filtering is still executed by boardScopeOf / boardFilter; at the end is the `◧` split toggle; clicking `◧` or pressing `Shift+S` / `Alt+S` in board / Gantt views switches to list and enables the split, and switching back clears it; the "Display" group of the tool segment is Sort / Filter / Properties / Search (labels follow the UI language and buttons carry stable `data-tn-act` markers), followed by a divider and the trailing create segment with `+ New` / `+ 新建` as the single content-layer create, without the redundant "Create" group label; structure-layer `+ Column` and board scope filtering live in the "Columns" group at the end of the column area, while the cell-layer add-card stays in the column header |
+| Split view | Toggle with `◧` in the toolbar or `Shift+S` / `Alt+S`; triggering it in board / Gantt views switches to list and enables the split: the left pane is a task list where each row has a clickable completion dot, a clickable title that jumps to the source row, and four compact property columns (date / priority / tag / file); the status rows in both panes are reduced to "N items / N results" (`is-compact`); the right pane is a 7-day calendar with an all-day row, task blocks (up to 4 per day, the rest folded into `+N`), a red current-time marker for today, and `‹` / `›` week switching plus "Today" to return to this week; a draggable divider between panes adjusts the ratio (30%–70%); below 900px width the panes stack vertically, and below 620px property columns are hidden |
+| Compact property row | In agenda / list views each row ends with a property strip controlled by the `Properties` toggle, aligned in nine fixed columns: date / priority / tag / file / status / subtasks / project / priority dot / completion count (disabled properties leave an empty column so the rest stay aligned); agenda / list views add a week strip on top showing 1–3 density dots per day by task count (yellow / orange / red), with `‹` / `›` week switching and "Today" to return to this week, and clicking a day filters by that day (click again to clear); agenda day headers carry an accent date badge, and rows with descriptions show a trailing ⓘ |
+| Timeline | Week / day / 3-day timelines keep a permanent all-day row on top (tasks without time land in their date column); when today is in range, a red current-time line with a dot is drawn |
+| Task shortcuts | `?` shortcut help; `J` / `K` (or `↓` / `↑`) move to the next / previous task; `X` toggles done (syncs the note); `S` cycles status (todo → in progress → done → cancelled); `Shift+S` / `Alt+S` toggles the split view (handled at window capture, does not trigger status cycling); `P` cycles priority (none → high → medium → low); `D` reschedules (today / tomorrow / +1 day / next week); `Enter` opens the source note; `Escape` closes the popover / clears focus; focus is restored by source row after a write-back rebuild |
 
-## 命令
+## Commands
 
-| 命令 | 作用 |
+| Command | Effect |
 | --- | --- |
-| 打开日历与任务 | 打开主日历视图 |
-| 日历：打开设置 | 打开插件内的完整设置页（横向标签） |
-| 打开今日工作台 | 打开右栏今日工作台面板 |
-| 日历：快捷添加任务 | 打开面板并把焦点放到快捷输入行 |
-| 日历：打开任务看板 | 打开日历视图并切到第 8 个视图「看板」 |
-| 日历：回到今天 | 跳回今天 |
-| 日历：打开当前日期日记 | 打开当天日记笔记 |
-| 日历：按宿主日记目录生成周期笔记目录 | 为所有已启用周期生成目录与当前周期笔记 |
-| 日历：切换农历显示 | 农历开关 |
+| Open Calendar & Tasks | Open the main calendar view |
+| Calendar: Open settings | Open the plugin's full settings page (horizontal tabs) |
+| Open Today Workbench | Open the Today Workbench panel in the right sidebar |
+| Calendar: Quick add task | Open the panel and focus the quick-entry row |
+| Calendar: Open task board | Open the calendar view and switch to the board mode |
+| Calendar: Go to today | Jump back to today |
+| Calendar: Open today's daily note | Open today's daily note |
+| Calendar: Create periodic-note folders from the host daily folder | Create folders and the current note for every enabled period |
+| Calendar: Toggle lunar dates | Toggle lunar display |
 
-## 界面语言
+## Interface language
 
-插件没有从宿主拿到语言字段，按下列顺序判断，命中即用：
+The plugin does not receive a language field from the host; it resolves the language in this order and uses the first match:
 
-1. 插件设置里的「界面语言」（`auto` 时继续往下走）
-2. `localStorage['morz.language']`（Morz 自己的对话框读的就是这个键）
-3. 宿主界面文案采样：设置 / 搜索 / 文件 / 标签 / 大纲 / 插件 这些标题由宿主按当前语言渲染
-4. `navigator.language`；都没有时按英文
+1. The plugin's "Interface language" setting (when `auto`, continue below)
+2. `localStorage['morz.language']` (the key Morz's own dialogs read)
+3. Host UI sampling: the titles 设置 / 搜索 / 文件 / 标签 / 大纲 / 插件 rendered by the host in the current language
+4. `navigator.language`; English if nothing matches
 
-切换 Morz 语言会整页重载，重载后插件自动改用对应语言。星期表头中文为「周一…周日」，英文为 `Mon…Sun`；农历一律按中国农历的月+日成对显示（如「十一月廿九」），中英文界面一致，不再输出 `L11/29` / `Lunar 11/29` 这类缩写。工具行按钮文案随语言切换（中文 `↕ 排序` / `▽ 筛选` / `☰ 属性` / `+ 新建`，英文 `↕ Sort` / `▽ Filter` / `☰ Properties` / `+ New`），按钮带 `data-tn-act`（sort / filter / props / new）稳定属性。
+Switching the Morz language reloads the page, and the plugin picks up the new language after the reload. Weekday headers are 周一…周日 in Chinese and `Mon…Sun` in English. Lunar dates are always shown as month + day in the Chinese lunar calendar (e.g. 十一月廿九) in both Chinese and English UI — no `L11/29` / `Lunar 11/29` abbreviations any more. Toolbar button labels follow the language (Chinese `↕ 排序` / `▽ 筛选` / `☰ 属性` / `+ 新建`, English `↕ Sort` / `▽ Filter` / `☰ Properties` / `+ New`) and carry stable `data-tn-act` attributes (sort / filter / props / new).
 
-## 写回格式
+## Write-back formats
 
-拖拽或创建后的时间写入原任务行，按月视图/日视图设置选择：
+After a drag or creation, the time is written into the original task line in the format chosen in month / day view settings:
 
-| 模式 | 写出的样子 |
+| Mode | Output |
 | --- | --- |
-| Day Planner 时段（默认） | `- [ ] 9:00 - 11:00 写周报 ⏳ 2026-11-26` |
-| 括号时段 | `- [ ] 写周报 (9:00 - 11:00) ⏳ 2026-11-26` |
-| 简洁时段 | `- [ ] 9:00 - 11:00 写周报` |
+| Day Planner slot (default) | `- [ ] 9:00 - 11:00 Weekly report ⏳ 2026-11-26` |
+| Bracketed slot | `- [ ] Weekly report (9:00 - 11:00) ⏳ 2026-11-26` |
+| Compact slot | `- [ ] 9:00 - 11:00 Weekly report` |
 
-只有 Day Planner 时段能无损保留结束时间，需要精确时长时用它。
+Only the Day Planner slot preserves the end time losslessly; use it when exact durations matter.
 
-## 周期笔记（周 / 月 / 季 / 年）
+## Periodic notes (week / month / quarter / year)
 
-四类周期笔记各自一套配置：保存位置、模板、标题格式、角标色。**默认只启用周记**，月 / 季 / 年需在设置里打开；首次使用不会预先建任何文件，点节点时才创建。
+Each of the four note types has its own location, template, title format and badge colour. **Only weekly notes are enabled by default**; enable month / quarter / year in settings. No file is pre-created on first use — notes are created when you open a node.
 
-| 周期 | 默认保存位置（相对库根） | 默认标题 |
+| Period | Default location (vault-relative) | Default title |
 | --- | --- | --- |
-| 周记 | `{DAILY}/周记/{YYYY}/W{WW}.md` | `# {YYYY} 年第 {WW} 周` |
-| 月记 | `{DAILY}/月记/{YYYY}/{MM}.md` | `# {YYYY} 年 {MM} 月` |
-| 季记 | `{DAILY}/季记/{YYYY}/Q{Q}.md` | `# {YYYY} 年 Q{Q}` |
-| 年记 | `{DAILY}/年记/{YYYY}.md` | `# {YYYY} 年` |
+| Weekly | `{DAILY}/周记/{YYYY}/W{WW}.md` | `# {YYYY} 年第 {WW} 周` |
+| Monthly | `{DAILY}/月记/{YYYY}/{MM}.md` | `# {YYYY} 年 {MM} 月` |
+| Quarterly | `{DAILY}/季记/{YYYY}/Q{Q}.md` | `# {YYYY} 年 Q{Q}` |
+| Yearly | `{DAILY}/年记/{YYYY}.md` | `# {YYYY} 年` |
 
-`{DAILY}` 读取自 Morz 的日记设置（库内相对目录，如 `日记`、`Daily/Journal`，也兼容带 `YYYY/MM` 子目录的日记路径）；读取失败时回退为 `日记`。日记放在库根时 `{DAILY}` 为空，前导 `/` 会被自动省略。
+`{DAILY}` comes from Morz's daily-note setting (vault-relative folder such as `日记` or `Daily/Journal`, also compatible with `YYYY/MM` sub-folders); if reading fails it falls back to `日记`. When daily notes sit at the vault root `{DAILY}` is empty and the leading `/` is dropped.
 
-路径与标题支持 `{DAILY}` `{YYYY}` `{YY}` `{MM}` `{M}` `{DD}` `{D}` `{WW}` `{Q}`。周记的 `{YYYY}` 取 **ISO 归属年**：2026/12/28–2027/1/3 全属 2026 年 W53，不会写进 2027 目录。盘符与 `..` 会被拒绝，不会写到库外。
+Paths and titles support `{DAILY}` `{YYYY}` `{YY}` `{MM}` `{M}` `{DD}` `{D}` `{WW}` `{Q}`. The weekly `{YYYY}` uses the **ISO week-year**: 2026/12/28–2027/1/3 all belong to 2026 W53 and are not written into a 2027 folder. Drive letters and `..` are rejected, so nothing is written outside the vault.
 
-旧版保存的 `日记/...` 默认值会在升级时一次性迁移为新的 `{DAILY}/...` 默认（迁移标记 `periodDailyMigrated`）；用户自定义的路径不受影响。
+Old `日记/...` defaults saved by earlier versions are migrated once to the new `{DAILY}/...` defaults (marker `periodDailyMigrated`); user-customised paths are untouched.
 
-设置页「周期笔记」标签顶部会显示「宿主日记目录」、已启用周期的当前路径预览，以及「按此生成目录结构与当前周期笔记」按钮：按当前宿主日记目录为周 / 月 / 季 / 年各自已启用者各建当前一篇，目录随文件一起创建。也可通过命令「日历：按宿主日记目录生成周期笔记目录」触发。
+At the top of the Settings → Periodic notes tab you can see the host daily folder, a preview of the current path for each enabled period, and a button "create folders and current periodic notes from this daily folder": it creates the folders together with the current note for each enabled type. The command "Calendar: Create periodic-note folders from the host daily folder" does the same.
 
-**未排期任务的落位**：周期笔记里「无日期、无时段」的任务行按锚点落到该周期的一天，像当日任务一样出现在日历上，只多一个角标：
+**Undated task landing**: task lines in periodic notes with no date and no time land on one day of the period as an anchor, appearing on the calendar like that day's tasks with an extra badge:
 
-| 周期 | 末日（默认） | 首日 |
+| Period | Last day (default) | First day |
 | --- | --- | --- |
-| 周记 | 该周最后一天（跟随「每周第一天」） | 该周第一天 |
-| 月记 | 月末 | 1 日 |
-| 季记 | 季末月最后一天 | 季首月 1 日 |
-| 年记 | 12/31 | 1/1 |
+| Weekly | Last day of the week (follows "First day of week") | First day of the week |
+| Monthly | Last day of the month | 1st |
+| Quarterly | Last day of the quarter's last month | 1st of the quarter's first month |
+| Yearly | 12/31 | 1/1 |
 
-**入口**
+**Entry points**
 
-| 位置 | 行为 |
+| Where | Behaviour |
 | --- | --- |
-| 表头面包屑 `2026 ▸ Q4 ▸ 12月 ▸ W50` | 单击任一段打开或新建对应笔记；未启用的一段灰显 |
-| 月历左列周节 | 整格进该周周视图；格内文档图标打开或新建周记 |
-| 周 / 日视图右侧「周记」「月记」 | 直接打开或新建 |
+| Header breadcrumb `2026 ▸ Q4 ▸ December ▸ W50` | Click a segment to open or create the corresponding note; disabled segments are greyed out |
+| Month left column | Click the cell to open the week view; click the document icon to open or create the weekly note |
+| "Weekly" / "Monthly" at the right of week / day views | Open or create directly |
 
-**写回**
+**Write-back**
 
-- 勾选、改标题、删除都写回周期笔记原行（删除连带缩进子项）。
-- 把带角标的任务拖到别的日期：先把整行（含子项）写到当日日记，成功后才从周期笔记删原行；任一步失败则回滚，不留半截。
-- 周期笔记里写明确日期（`⏳` / `🛫` / `📅`）的任务按普通任务处理，不带角标。
+- Checking, renaming and deleting write back to the original line of the periodic note (deleting removes indented subtasks too).
+- Dragging a badged task to another date: the whole line (including subtasks) is first written to that day's daily note, and only after success removed from the periodic note; any failure rolls back, leaving no half state.
+- Tasks in periodic notes with an explicit date (`⏳` / `🛫` / `📅`) are treated as normal tasks and carry no badge.
 
-日笔记路径不归插件管，仍走宿主的日记设置，避免两处设置互相覆盖；周期笔记通过 `{DAILY}` 跟随它。
+The daily-note path is not managed by the plugin — it still comes from the host's daily-note setting, so the two settings never overwrite each other; periodic notes follow it via `{DAILY}`.
 
-## ICS 订阅（本地文件）
+## ICS subscription (local files)
 
-设置 → 插件 → 高级设置 → **ICS 文件（每行一个）**，逐行写库内相对路径；默认留空 = 一个都不加载。
+Settings → Plugins → Advanced settings → **ICS files (one per line)**: list vault-relative paths line by line; empty by default (nothing is loaded).
 
 ```text
-# 井号开头是注释，空行忽略
-日历/工作日.ics
-日历/假期.ics
-日历/*.ics      # 支持 * 与 ? 通配
+# lines starting with # are comments; blank lines are ignored
+Calendar/Workdays.ics
+Calendar/Holidays.ics
+Calendar/*.ics      # supports * and ? wildcards
 ```
 
-| 项 | 说明 |
+| Item | Notes |
 | --- | --- |
-| 读取范围 | 只读库内文件，不联网、不订阅 URL |
-| 通配 | `*` 匹配任意字符（不含换行），`?` 匹配单个字符；大小写不敏感 |
-| 兜底 | 写死的完整路径不依赖附件索引，直接按路径读取 |
-| 缺文件 | 读不到时提示一次（`ICS：xxx 不存在或为空`），改设置后可再次提示 |
-| 全库扫描 | 勾选「ICS：扫描库内全部 .ics」则忽略上面的清单；文件多时首次刷新会变慢 |
-| 只读 | ICS 日程不能拖拽、勾选或删除，只能点开查看 |
-| 已知短板 | 不支持 `RRULE` 重复展开、`EXDATE` / `CANCEL`、`TZID` 与 `Z` 后缀的时区换算（按本地时间原样落位） |
+| Scope | Reads vault files only; no network access, no URL subscription |
+| Wildcards | `*` matches any characters (no newlines), `?` matches one character; case-insensitive |
+| Fallback | Full literal paths do not depend on the attachment index and are read directly |
+| Missing files | A one-time notice (`ICS: xxx missing or empty`), re-armed after settings change |
+| Vault scan | Ticking "ICS: scan all .ics in the vault" ignores the list above; slower on the first refresh with many files |
+| Read-only | ICS events cannot be dragged, checked or deleted — only opened for viewing |
+| Known gaps | No `RRULE` expansion, no `EXDATE` / `CANCEL`, no `TZID` / `Z` timezone conversion (local time is taken as-is) |
 
-## 权限
+## Permissions
 
-| 权限 | 用途 |
+| Permission | Purpose |
 | --- | --- |
-| `vault:read` | 读取任务行、日记与 ICS |
-| `vault:write` | 写回任务时间与新建任务 |
-| `workspace` | 注册视图与面板 |
-| `views` | 日历视图与工具栏 |
-| `settings` | 插件设置 |
-| `editor:insert` | 在当前位置插入任务 |
+| `vault:read` | Read task lines, daily notes and ICS files |
+| `vault:write` | Write back task times and create tasks |
+| `workspace` | Register views and panels |
+| `views` | Calendar view and toolbar |
+| `settings` | Plugin settings |
+| `editor:insert` | Insert a task at the cursor |
 
-不访问网络，不读写库外文件，无 `eval` / `new Function` / 远程脚本。
+No network access, no files outside the vault, no `eval` / `new Function` / remote scripts.
 
-## 设置项
+## Settings
 
-设置分两处，读写同一份数据：
+Settings live in two places, reading and writing the same data:
 
-| 入口 | 内容 |
+| Entry | Contents |
 | --- | --- |
-| 设置 → 插件 → 日历与任务 | 只留三项：界面语言、默认视图、每周第一天 |
-| 日历视图工具行最右的滑杆图标 / 命令「日历：打开设置」 | 完整设置页，横向 7 个标签 |
+| Settings → Plugins → Calendar & Tasks | Only three items: interface language, default view, first day of week |
+| The slider icon at the far right of the calendar toolbar / command "Calendar: Open settings" | The full settings page with 7 horizontal tabs |
 
-完整设置页的标签与内容：
+Tabs and contents of the full settings page:
 
-| 标签 | 包含 |
+| Tab | Contents |
 | --- | --- |
-| 基础 | 界面语言、默认视图、每周第一天、月视图密度、字号模式（自定义时才出现数值项） |
-| 外观 | 配色模式（统一颜色时才出现取色项）、农历、节日与地区包、块浓度、重叠间距 |
-| 视图 | 月视图左列、时间轴起止、拖拽吸附、默认时长、显示已完成、隐藏状态位、日期字段、严格模式、写回格式、重复任务预览、创建后定位、打开笔记时收起 |
-| 周期笔记 | 宿主日记目录信息与一键生成当前周期笔记；周/月/季/年的启用 + 保存位置 / 模板文件 / 标题格式 / 角标颜色，以及周期任务落位 |
-| 数据源 | 五类数据源开关；本地 ICS 打开后才出现文件清单与「扫描全库」 |
-| 侧栏 | 快捷输入开关与落点（宿主日记目录或指定笔记的章节）、计数条、打开时只看今天、逾期并入今天、新安装默认显示在右栏 |
-| 看板 | 逐看板可视化管理区块（`.mc-set-boards550`）：每个看板可配名称、分栏维度、包含 / 排除多目录、包含 / 排除多 #tag、标签匹配（任一命中 / 全部命中，默认任一）、任务层级与默认排序，支持新建 / 激活 / 复制 / 删除（删除二次确认、可按需删至空态并解绑引用它的预设 boardId），与 boardJson 双向同步、防抖保存不掉焦点，列规则仍在看板界面维护；另含看板与列定义（JSON，高级）、视图预设（JSON，高级）、包含 / 排除路径、必须含或排除的 #tag、任务层级（视图未单独配置时作为回落值）；视图预设与看板视图的创建入口在工具行导航段（「视图」/「看板」分组，`＋` 新建），管理入口为标签右键 / 双击，列创建与看板范围筛选在列区尾部「列」组 |
+| Basic | Interface language, default view, first day of week, month view density, font mode (custom shows a numeric field) |
+| Appearance | Colour mode (single colour shows the picker), lunar dates, festivals and region pack, block opacity, overlap gap |
+| View | Month left column, timeline start/end, drag snap, default duration, show completed, hidden status characters, date field, strict mode, write-back format, preview recurring, scroll after create, close the view when a note opens |
+| Periodic notes | Host daily-folder info and one-click creation of current periodic notes; week / month / quarter / year toggles + location / template / title format / badge colour, plus periodic task landing |
+| Sources | Five data-source toggles; the ICS file list and vault scan appear only when local ICS is on |
+| Sidebar | Quick-entry toggle and target (host daily folder or a section in a given note), counters, show today only on open, fold overdue into today, show in right sidebar by default on new installs |
+| Board | Per-board visual management block (`.mc-set-boards550`): name, grouping dimension, multiple included / excluded folders, multiple included / excluded #tags, tag match (any / all, default any), task levels and default sorting; new / activate / duplicate / delete (two-step delete, can delete down to an empty state and unlink presets' boardId); two-way sync with `boardJson`, debounced saving that keeps focus; column rules remain edited in the board view; also board & column definitions (JSON, advanced), view presets (JSON, advanced), included / excluded paths, required / excluded #tags, task levels (fallback when a view has no own scope); view presets and board views are created from the toolbar navigation group ("Views" / "Boards", `+`) and managed by right-click / double-click on a tab; column creation and board scope filtering live in the "Columns" group at the end of the column area |
 
-改动即时保存；文本类控件在失焦或回车时提交，不会边输入边重绘，因此不会掉焦点。
+Changes save immediately; text controls commit on blur or Enter instead of re-rendering on every keystroke, so focus is never lost.
 
-> 宿主的 `defineSchema` 没有分组 / 标签页声明方式（只有 `label / type / help / advanced`），所以完整设置页由插件自己渲染，宿主内联表单只保留三项避免两处重复。
+> The host's `defineSchema` has no grouping / tab support (only `label / type / help / advanced`), so the full settings page is rendered by the plugin itself and the host inline form keeps only the three basic items to avoid duplication.
 
-**依赖项按需出现**：父级开关关掉时，相关行整条不渲染；值仍留在设置里，重新打开即恢复。
+**Dependent items appear on demand**: when a parent switch is off, its rows are not rendered; values stay in settings and return when switched on again.
 
-| 依赖 | 触发条件 | 隐藏的项 |
+| Dependency | Trigger | Hidden items |
 | --- | --- | --- |
-| 周期笔记 | 该类周期未启用 | 保存位置、模板文件、标题格式、角标颜色 |
-| 周期任务落位 | 四个周期全关 | `periodAnchor` |
-| 节日地区包 | 关闭「显示节日」 | `holidayPack` |
-| 统一颜色 | 配色模式不是「统一颜色」 | `accentColor` |
-| 自定义字号 | 字号模式不是「自定义」 | `customFontSize` |
-| ICS 文件清单 / 全库扫描 | 关闭「数据来源：本地 ICS」 | `icsSources`、`icsAutoScan` |
+| Periodic notes | That period is off | Location, template, title format, badge colour |
+| Periodic task landing | All four periods off | `periodAnchor` |
+| Festival region pack | "Show festivals" off | `holidayPack` |
+| Single colour | Colour mode is not single colour | `accentColor` |
+| Custom font size | Font mode is not custom | `customFontSize` |
+| ICS file list / vault scan | "Source: local ICS" off | `icsSources`, `icsAutoScan` |
 
-## 已知限制
+## Known limitations
 
-- 月视图整行拖拽仅支持同一天内改时间；跨天请用周/日视图。
-- 本地乐观更新的覆盖窗口约 12 秒，超过后以索引重读结果为准。
-- 重复任务为预览展示，不展开成多条可编辑实例。
-- 周期笔记不支持 Templater 语法，模板只做 `{YYYY}` 一类 token 替换；日笔记路径不可改，由宿主决定。
-- 周 / 日视图的全天行最多显示 3 条无时刻任务，超出部分不折叠；甘特只画跨天任务，不含周期任务。
+- Whole-row dragging in the month view only changes the time within the same day; use week / day views for cross-day moves.
+- The local optimistic overlay window is about 12 seconds, after which the index re-read wins.
+- Recurring tasks are previewed only and are not expanded into multiple editable instances.
+- Periodic notes do not support Templater syntax; templates only substitute tokens such as `{YYYY}`; the daily-note path is fixed by the host.
+- The all-day row in week / day views shows at most 3 untimed tasks without folding; Gantt only draws multi-day tasks and excludes periodic tasks.
 
-## 许可
+## Licence
 
 MIT © 2026 PKMer

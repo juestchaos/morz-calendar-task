@@ -4777,6 +4777,18 @@
 .mc-wb-row.is-path580{background:rgba(var(--mc-rgb,96,165,250),.07);}
 .mc-wb-row.is-path580 .mc-wb-check{border-color:var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));}
 @media (prefers-reduced-motion: reduce){.mc-wb-guide580.is-on580,.mc-wb-guide580-l{transition:none;}}
+
+/* 5.12.0：模式分段开关（日历 | 看板）+ 工具栏按钮盒模型锁定（宿主样式会把 .toolbar-button 的内边距压成 0，文字会贴边溢出圆角边框） */
+.mc-toolbar .mc-bd-switch{display:none!important;}
+.mc-toolbar .toolbar-button{box-sizing:border-box!important;flex:0 0 auto!important;width:auto!important;max-width:none!important;height:auto!important;min-height:26px!important;padding:3px 10px!important;font-size:.86em!important;line-height:1.2!important;white-space:nowrap!important;overflow:visible!important;text-overflow:clip!important;}
+.mc-toolbar .toolbar-button.mc-icon-btn{padding:4px 9px!important;}
+.mc-toolbar .mc-view-select{box-sizing:border-box!important;flex:0 0 auto!important;width:auto!important;min-height:26px!important;padding:2px 6px!important;font-size:.86em!important;}
+.mc-toolbar .mc-mode-seg{display:inline-flex;align-items:center;flex:0 0 auto;gap:2px;height:26px;padding:2px;border:1px solid var(--mc-line-strong,rgba(127,127,127,.34));border-radius:8px;background:var(--mc-soft,rgba(127,127,127,.09));box-sizing:border-box;}
+.mc-toolbar .mc-mode-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;height:20px;margin:0;padding:0 10px!important;border:0;border-radius:6px;background:transparent;color:var(--text-color,inherit);cursor:pointer;font:inherit;font-size:.86em;line-height:1!important;white-space:nowrap!important;box-sizing:border-box!important;opacity:.72;transition:background .12s ease,opacity .12s ease;}
+.mc-toolbar .mc-mode-btn:hover{opacity:1;background:rgba(var(--mc-rgb,96,165,250),.12);}
+.mc-toolbar .mc-mode-btn.is-on{background:rgba(var(--mc-rgb,96,165,250),.22);opacity:1;font-weight:650;}
+.mc-toolbar .mc-mode-btn:focus-visible{outline:1.5px solid var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));outline-offset:1px;}
+@media (prefers-reduced-motion: reduce){.mc-toolbar .mc-mode-btn{transition:none;}}
 /* __CSS_ANCHOR__ */
 `;
 
@@ -15104,6 +15116,119 @@
       return __mcToggleBase511.apply(this, arguments);
     };
     toggleTask.__mcCardGuard511 = true;
+  }
+
+  // 5.12.0 第 30 层：日历 / 看板 模式切换改为工具栏最左的分段开关（日历 | 看板），视图下拉只保留日历视图
+  //   - 原 5.1.1 的 .mc-bd-switch 单按钮保留在 DOM 但由 CSS 隐藏，不再作为入口
+  //   - 分段按钮常驻工具栏最左，当前模式高亮（is-on + aria-pressed），中英文跟随 T()
+  //   - 视图下拉移除 value="board" 的 option；看板态下拉与导航按钮仍由既有 is-board / mc-tn-sel-hide 规则隐藏
+  //   - 进入看板时记录最后日历视图（calState.__mcLastCal512 与 boardState.returnView），返回时恢复并清掉双栏（与旧行为一致）
+  function tnModeSync512() {
+    try {
+      var bar = calState.toolbar;
+      tnLockBox512(bar);
+      if (!bar) return;
+      var sel = bar.querySelector ? bar.querySelector('.mc-view-select') : null;
+      if (sel && !sel.__mcNoBoard512) {
+        sel.__mcNoBoard512 = true;
+        var opts = sel.options || [];
+        for (var i = opts.length - 1; i >= 0; i--) {
+          if (opts[i].value === 'board') { if (opts[i].parentNode) opts[i].parentNode.removeChild(opts[i]); }
+        }
+        if (sel.value === 'board') sel.value = calState.__mcLastCal512 || 'month';
+      }
+      var on = calState.view === 'board';
+      if (!on && VIEW_LABELS[calState.view]) calState.__mcLastCal512 = calState.view;
+      if (on) viewState.split = false;
+      var seg = bar.__mcModeSeg512;
+      if (!seg || !seg.parentNode) {
+        seg = el('div', 'mc-mode-seg');
+        seg.setAttribute('role', 'group');
+        var bCal = el('button', 'mc-mode-btn', T('日历', 'Calendar'));
+        bCal.type = 'button';
+        bCal.setAttribute('data-mc-mode', 'calendar');
+        var bBd = el('button', 'mc-mode-btn', T('看板', 'Board'));
+        bBd.type = 'button';
+        bBd.setAttribute('data-mc-mode', 'board');
+        bCal.addEventListener('click', function () { tnModeGo512('calendar'); });
+        bBd.addEventListener('click', function () { tnModeGo512('board'); });
+        seg.append(bCal, bBd);
+        bar.insertBefore(seg, bar.firstChild);
+        bar.__mcModeSeg512 = seg;
+      }
+      var kids = seg.children;
+      for (var k = 0; k < kids.length; k++) {
+        var m = kids[k].getAttribute('data-mc-mode');
+        var active = m === 'board' ? on : !on;
+        kids[k].classList.toggle('is-on', active);
+        kids[k].setAttribute('aria-pressed', active ? 'true' : 'false');
+        kids[k].textContent = m === 'board' ? T('看板', 'Board') : T('日历', 'Calendar');
+        kids[k].title = m === 'board' ? T('切换到任务看板', 'Switch to the task board') : T('切换到日历视图', 'Switch to the calendar view');
+      }
+    } catch (e) { report(e); }
+  }
+  function tnLockBox512(bar) {
+    try {
+      if (!bar || !bar.querySelectorAll) return;
+      var list = bar.querySelectorAll('.toolbar-button, .mc-view-select, .mc-mode-btn');
+      for (var i = 0; i < list.length; i++) {
+        var n = list[i];
+        var cl = n.classList;
+        if (cl && cl.contains('mc-view-select')) {
+          n.style.setProperty('box-sizing', 'border-box', 'important');
+          n.style.setProperty('padding', '2px 6px', 'important');
+          n.style.setProperty('min-height', '26px', 'important');
+          n.style.setProperty('flex', '0 0 auto', 'important');
+          n.style.setProperty('height', 'auto', 'important');
+          n.style.setProperty('line-height', '1.2', 'important');
+          continue;
+        }
+        if (cl && cl.contains('mc-mode-btn')) {
+          n.style.setProperty('box-sizing', 'border-box', 'important');
+          n.style.setProperty('padding', '0 10px', 'important');
+          n.style.setProperty('height', '20px', 'important');
+          n.style.setProperty('min-height', '20px', 'important');
+          n.style.setProperty('line-height', '1', 'important');
+          continue;
+        }
+        n.style.setProperty('box-sizing', 'border-box', 'important');
+        n.style.setProperty('flex', '0 0 auto', 'important');
+        n.style.setProperty('width', 'auto', 'important');
+        n.style.setProperty('height', 'auto', 'important');
+        n.style.setProperty('min-height', '26px', 'important');
+        n.style.setProperty('padding', (cl && cl.contains('mc-icon-btn')) ? '4px 9px' : '3px 10px', 'important');
+        n.style.setProperty('line-height', '1.2', 'important');
+        n.style.setProperty('white-space', 'nowrap', 'important');
+        n.style.setProperty('overflow', 'visible', 'important');
+      }
+    } catch (e) { report(e); }
+  }
+  function tnModeGo512(mode) {
+    try {
+      if (mode === 'board') {
+        if (calState.view === 'board') return;
+        boardState.returnView = calState.view || calState.__mcLastCal512 || 'month';
+        viewState.split = false;
+        calState.view = 'board';
+      } else {
+        if (calState.view !== 'board') return;
+        var back = calState.__mcLastCal512 || boardState.returnView || 'month';
+        if (back === 'board' || !VIEW_LABELS[back]) back = 'month';
+        calState.view = back;
+      }
+      if (typeof syncViewSelect === 'function') syncViewSelect();
+      if (calendarApi && calendarApi.refresh) void calendarApi.refresh();
+      tnModeSync512();
+    } catch (e) { report(e); }
+  }
+  if (typeof drawCalendar === 'function' && !drawCalendar.__mcModeSeg512) {
+    var __mcDrawBase512 = drawCalendar;
+    drawCalendar = function () {
+      var r = __mcDrawBase512.apply(this, arguments);
+      tnModeSync512();
+      return r;
+    };
+    drawCalendar.__mcModeSeg512 = true;
   }
 /* __CODE_ANCHOR__ */
 
