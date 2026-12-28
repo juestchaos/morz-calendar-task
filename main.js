@@ -654,7 +654,7 @@
     if (ev.writable && !ev.virtual && ev.path && ev.line != null) {
       var armed = false;
       var delText = T('删除任务', 'Delete task');
-      var delConfirmText = T('再点一次确认', 'Click again to confirm');
+      var delConfirmText = T('确认删除？', 'Confirm?');
       var delBtn = btn(delText, T('从笔记里删除这一行（子项一并删除）', 'Delete this line from the note (subtasks included)'), function (e) {
         if (e && e.stopPropagation) e.stopPropagation();
         if (!armed) {
@@ -4755,6 +4755,28 @@
 .mc-sp-hash552{flex:none;width:12px;text-align:center;opacity:.55;font-size:.86em;}
 .mc-sp-empty552{padding:6px 8px;opacity:.6;font-size:.86em;}
 @media (max-width:620px){.mc-sp-treebtn552{display:inline-block;}.mc-bd-popup .mc-bd-pop-row>.mc-sp552{flex:1 1 100%;}}
+
+/* 5.8.0 第 26 层：工作台层级树线 / 悬停父子链高亮 / 今日已完成 */
+.mc-wb-row.is-aligned-542 .mc-wb-check{left:calc(4.5px + var(--mc-wb-indent,0px));}
+.mc-wb-row.is-aligned-542.is-sub::before{display:none;}
+.mc-wb-row.is-aligned-542 .mc-wb-main,.mc-wb-row.is-aligned-542 .mc-wb-more{position:relative;z-index:1;}
+.mc-wb-guides580{position:absolute;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:0;}
+.mc-wb-guide580{position:absolute;display:block;pointer-events:none;border-radius:1px;background:var(--mc-line-strong,rgba(127,127,127,.42));opacity:.72;transition:background-color .12s ease,opacity .12s ease;}
+.mc-wb-guide580-v{width:1.5px;}
+.mc-wb-guide580-h{height:1.5px;}
+.mc-wb-row.is-chain580{background:rgba(var(--mc-rgb,96,165,250),.07);}
+.mc-wb-row.is-chain580 .mc-wb-guide580{background:var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));opacity:1;}
+.mc-wb-row.is-chain580 .mc-wb-check{border-color:var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));}
+.mc-wb-row.is-chain-self580{background:var(--mc-wb-hover,var(--mc-hover));}
+@media (prefers-reduced-motion: reduce){.mc-wb-guide580{transition:none;}}
+
+/* 5.11.0 第 29 层：树线圆角拐角与路径高亮 */
+.mc-wb-guide580-l{background:none;border-left:1.5px solid var(--mc-line-strong,rgba(127,127,127,.42));border-bottom:1.5px solid var(--mc-line-strong,rgba(127,127,127,.42));border-bottom-left-radius:6px;}
+.mc-wb-guide580.is-on580{background:var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));opacity:1;}
+.mc-wb-guide580-l.is-on580{background:none;border-color:var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));}
+.mc-wb-row.is-path580{background:rgba(var(--mc-rgb,96,165,250),.07);}
+.mc-wb-row.is-path580 .mc-wb-check{border-color:var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));}
+@media (prefers-reduced-motion: reduce){.mc-wb-guide580.is-on580,.mc-wb-guide580-l{transition:none;}}
 /* __CSS_ANCHOR__ */
 `;
 
@@ -12968,7 +12990,7 @@
                 // 两次点击确认
                 armed = true;
                 if (del.classList) del.classList.add('is-armed');
-                del.textContent = T('再点一次确认删除', 'Click again to confirm');
+                del.textContent = T('确认删除？', 'Confirm?');
                 if (timer) clearTimeout(timer);
                 timer = setTimeout(disarm, 3200);
                 return;
@@ -14201,6 +14223,887 @@
       return __mcRefreshDaily570.apply(this, arguments);
     };
     refreshHostDaily.__mcOpenGuard570 = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5.8.0 第 26 层：工作台层级树线 / 悬停父子链高亮 / 今日筛选显示已完成 / 创建任务加固
+  //   A：wbEvents 覆盖（__mcWbTree580）—— 缩进栈真父子链 + 树序（根按日期/标题，后代紧跟父级，子不拆散）
+  //      + completedToday（今日已完成，仅今日筛选展示）。
+  //   B：wbRow 包装（__mcWbRowTree580）—— 写 data-wb-depth 与 --mc-wb-indent。
+  //   C：renderWorkbench 最外层包装（__mcWbTree580）—— today 筛选追加「已完成」分组（只含今日已完成；
+  //      计数仍只算未完成）；随后 tnWbTree580 生成树线（.mc-wb-guide580）与悬停父子链高亮（is-chain580）。
+  //   D：drawCalendar 包装（__mcKeepBar580）—— 重绘时保留并复挂 .mc-create-bar（含焦点与光标）。
+  //   E：双栏右栏迷你日历点击日期列空白处打开创建栏。
+  //   F：appendToDaily 覆盖（__mcSafe580）—— 宿主无日记路径/写入失败时回落 Inbox 目标笔记或日记目录，
+  //      仍失败则上抛；createTask 包装（__mcSafe580）—— 成功/失败 toast，不再静默失败。
+  // ---------------------------------------------------------------------------
+
+  // ---- A：wbEvents 覆盖（树结构 + 今日已完成） ----
+  if (!wbEvents.__mcWbTree580) {
+    wbEvents = function () {
+      var today = dateKey(new Date());
+      var hidden = String(settings.hiddenStatuses || '').split(/[,，\s]+/).filter(Boolean);
+      var hiddenSources = calState.hiddenSources || {};
+      var all = store.base.concat(store.backlog).filter(function (ev) {
+        if (!ev || hiddenSources[ev.source]) return false;
+        if (hidden.indexOf(ev.statusRaw) >= 0) return false;
+        return true;
+      });
+      all.sort(function (a, b) {
+        return String(a.path || '').localeCompare(String(b.path || '')) || ((a.line || a.start || 0) - (b.line || b.start || 0));
+      });
+      var stack = [];
+      var lastPath = null;
+      all.forEach(function (ev) {
+        var ind = Number(ev.indent || 0);
+        if (isNaN(ind) || ind < 0) ind = 0;
+        var pth = String(ev.path || '');
+        if (pth !== lastPath) { stack = []; lastPath = pth; }
+        while (stack.length && stack[stack.length - 1].ind >= ind) stack.pop();
+        var par = stack.length ? stack[stack.length - 1].ev : null;
+        ev.__wbIndent = ind;
+        ev.__wbParent = par;
+        ev.__wbChildren = [];
+        ev.__wbRoot = par ? (par.__wbRoot || par) : ev;
+        ev.__wbDepth = par ? ((par.__wbDepth || 0) + 1) : 0;
+        if (par) {
+          par.__wbChildren.push(ev);
+          ev.__wbDate = ev.date || par.__wbDate || '';
+        } else {
+          ev.__wbDate = ev.date || '';
+        }
+        stack.push({ ind: ind, ev: ev });
+      });
+      var groups = { today: [], overdue: [], unplanned: [], upcoming: [], completed: [], completedToday: [] };
+      all.forEach(function (ev) {
+        var d = ev.__wbDate;
+        if (ev.status === 'done') {
+          groups.completed.push(ev);
+          if (d === today) groups.completedToday.push(ev);
+        } else if (!d) groups.unplanned.push(ev);
+        else if (d < today) groups.overdue.push(ev);
+        else if (d === today) groups.today.push(ev);
+        else groups.upcoming.push(ev);
+      });
+      var cmpRoot = function (a, b) {
+        return String(a.__wbDate || '').localeCompare(String(b.__wbDate || '')) || String(a.title || '').localeCompare(String(b.title || ''));
+      };
+      var orderTree = function (list) {
+        var inSet = {};
+        var i;
+        for (i = 0; i < list.length; i++) if (list[i]) inSet[String(list[i].id)] = true;
+        var roots = [];
+        for (i = 0; i < list.length; i++) {
+          var ev = list[i];
+          if (!ev) continue;
+          var anc = ev.__wbParent;
+          var hasAnc = false;
+          while (anc) { if (inSet[String(anc.id)]) { hasAnc = true; break; } anc = anc.__wbParent; }
+          if (!hasAnc) roots.push(ev);
+        }
+        roots.sort(cmpRoot);
+        var out = [];
+        var used = {};
+        var emit = function (node) {
+          if (!node || !inSet[String(node.id)] || used[String(node.id)]) return;
+          used[String(node.id)] = true;
+          out.push(node);
+          var kids = node.__wbChildren || [];
+          for (var k = 0; k < kids.length; k++) emit(kids[k]);
+        };
+        for (i = 0; i < roots.length; i++) emit(roots[i]);
+        for (i = 0; i < list.length; i++) {
+          if (list[i] && !used[String(list[i].id)]) out.push(list[i]);
+        }
+        return out;
+      };
+      ['today', 'overdue', 'unplanned', 'upcoming', 'completed', 'completedToday'].forEach(function (k) {
+        groups[k] = orderTree(groups[k]);
+      });
+      var counts = {
+        today: groups.today.length,
+        overdue: groups.overdue.length,
+        unplanned: groups.unplanned.length,
+        all: 0
+      };
+      counts.all = groups.today.length + groups.overdue.length + groups.unplanned.length + groups.upcoming.length + groups.completed.length;
+      groups.all = all;
+      groups.counts = counts;
+      groups.key = today;
+      return groups;
+    };
+    wbEvents.__mcWbTree580 = true;
+  }
+
+  // ---- B：wbRow 包装（写层级数据） ----
+  if (!wbRow.__mcWbRowTree580) {
+    var __mcWbRowBase580 = wbRow;
+    wbRow = function (ev, group) {
+      var row = __mcWbRowBase580(ev, group);
+      try {
+        if (row && ev) {
+          var ind = Math.min(4, Number(ev.__wbIndent || ev.indent || 0)) || 0;
+          row.setAttribute('data-wb-depth', String(ind));
+          row.style.setProperty('--mc-wb-indent', (ind * 16) + 'px');
+          row.style.setProperty('--mc-wb-line', '12px');
+          if (group) row.setAttribute('data-wb-group', String(group));
+        }
+      } catch (e) { report(e); }
+      return row;
+    };
+    wbRow.__mcWbRowTree580 = true;
+  }
+
+  // ---- C：树线绘制（每级 16px、L 圆角拐角）+ 指向时只高亮「根 → 当前行」的路径线 ----
+  function tnWbX580(depth) { return 12 + depth * 16; }
+  var TN_WB_CY580 = 15;
+  var TN_WB_R580 = 6;
+
+  function tnWbGuide580(groupEl) {
+    var rows = [];
+    var raw = groupEl.querySelectorAll('.mc-wb-row[data-event-id]');
+    for (var i = 0; i < raw.length; i++) {
+      if (raw[i].parentNode === groupEl) rows.push(raw[i]);
+    }
+    if (!rows.length) return;
+    var nodes = [];
+    var stack = [];
+    for (var r = 0; r < rows.length; r++) {
+      var elRow = rows[r];
+      var rawD = parseInt(elRow.getAttribute('data-wb-depth') || '0', 10);
+      if (isNaN(rawD) || rawD < 0) rawD = 0;
+      while (stack.length && stack[stack.length - 1].raw >= rawD) stack.pop();
+      var pNode = stack.length ? stack[stack.length - 1].node : null;
+      var node = { el: elRow, raw: rawD, depth: pNode ? pNode.depth + 1 : 0, parent: pNode, children: [], hasNext: false, idx: nodes.length };
+      if (pNode) pNode.children.push(node);
+      nodes.push(node);
+      stack.push({ raw: rawD, node: node });
+    }
+    var roots = [];
+    for (var n = 0; n < nodes.length; n++) {
+      var nd = nodes[n];
+      if (!nd.parent) {
+        roots.push(nd);
+      } else {
+        var sibs = nd.parent.children;
+        nd.hasNext = sibs[sibs.length - 1] !== nd;
+      }
+    }
+    for (var ri = 0; ri < roots.length; ri++) roots[ri].hasNext = ri < roots.length - 1;
+
+    for (var k = 0; k < nodes.length; k++) {
+      var ndK = nodes[k];
+      var rowEl = ndK.el;
+      var oldG = rowEl.querySelector ? rowEl.querySelector('.mc-wb-guides580') : null;
+      if (oldG && oldG.parentNode) oldG.parentNode.removeChild(oldG);
+      rowEl.style.paddingLeft = (34 + ndK.depth * 16) + 'px';
+      rowEl.style.setProperty('--mc-wb-indent', (ndK.depth * 16) + 'px');
+      rowEl.setAttribute('data-wb-depth', String(ndK.depth));
+      if (ndK.depth > 0) rowEl.classList.add('is-sub');
+      else rowEl.classList.remove('is-sub');
+    }
+
+    for (var m = 0; m < nodes.length; m++) {
+      var nd2 = nodes[m];
+      var d = nd2.depth;
+      var wrap = null;
+      var ensureWrap = function () {
+        if (wrap) return wrap;
+        wrap = document.createElement('span');
+        wrap.className = 'mc-wb-guides580';
+        wrap.setAttribute('aria-hidden', 'true');
+        wrap.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:0;';
+        return wrap;
+      };
+      // 竖线段：data-wb-col580 = 所在列归属节点 idx，data-wb-row580 = 当前行节点 idx
+      var addCol = function (left, top, h, colNode) {
+        ensureWrap();
+        var s = document.createElement('span');
+        s.className = 'mc-wb-guide580 mc-wb-guide580-v';
+        s.setAttribute('aria-hidden', 'true');
+        s.setAttribute('data-wb-col580', String(colNode.idx));
+        s.setAttribute('data-wb-row580', String(nd2.idx));
+        s.style.left = left + 'px';
+        s.style.top = top;
+        s.style.height = h;
+        wrap.appendChild(s);
+      };
+      // 圆角拐角 + 横线段：data-wb-edge580 = 该边指向的子节点 idx
+      var addElbow = function (px2, cx2, childNode) {
+        ensureWrap();
+        var s = document.createElement('span');
+        s.className = 'mc-wb-guide580 mc-wb-guide580-l';
+        s.setAttribute('aria-hidden', 'true');
+        s.setAttribute('data-wb-edge580', String(childNode.idx));
+        s.style.left = px2 + 'px';
+        s.style.top = (TN_WB_CY580 - TN_WB_R580) + 'px';
+        s.style.height = (TN_WB_R580 + 0.75) + 'px';
+        s.style.width = (cx2 - px2 + 0.75) + 'px';
+        wrap.appendChild(s);
+      };
+      if (d > 0) {
+        var px = tnWbX580(d - 1);
+        var cx = tnWbX580(d);
+        var par = nd2.parent;
+        // 父列竖线（行顶 → 拐点圆角起点）+ 圆角横线（父列 → 本列）
+        addCol(px, '0px', (TN_WB_CY580 - TN_WB_R580) + 'px', par);
+        addElbow(px, cx, nd2);
+        // 本行还有后续兄弟：拐点之后继续下行到行底
+        if (nd2.hasNext) addCol(px, TN_WB_CY580 + 'px', 'calc(100% - ' + TN_WB_CY580 + 'px)', par);
+        // 更高祖先列贯穿（归属对应祖先列，路径高亮按列判定）
+        var childOnPath = par;
+        var anc = par ? par.parent : null;
+        while (anc) {
+          if (childOnPath && childOnPath.hasNext) addCol(tnWbX580(anc.depth), '0px', '100%', anc);
+          childOnPath = anc;
+          anc = anc.parent;
+        }
+      }
+      if (nd2.children.length) {
+        addCol(tnWbX580(d), TN_WB_CY580 + 'px', 'calc(100% - ' + TN_WB_CY580 + 'px)', nd2);
+      }
+      if (wrap) {
+        if (nd2.el.firstChild) nd2.el.insertBefore(wrap, nd2.el.firstChild);
+        else nd2.el.appendChild(wrap);
+      }
+    }
+
+    // 指向某行时只高亮「根 → 该行」的路径连线：祖先链上的进入线/下行线/贯穿列高亮，旁支与后代不高亮
+    var applyChain = function (node, on) {
+      try {
+        if (!node || !node.el || !node.el.classList) return;
+        var S = {};
+        var cur = node;
+        while (cur) { S[cur.idx] = true; cur = cur.parent; }
+        // pc[祖先 idx] = 路径上该祖先的路径子节点 idx
+        var pc = {};
+        var c2 = node;
+        while (c2 && c2.parent) { pc[c2.parent.idx] = c2.idx; c2 = c2.parent; }
+        for (var t = 0; t < nodes.length; t++) {
+          var nn = nodes[t];
+          if (on && S[nn.idx]) nn.el.classList.add('is-path580');
+          else nn.el.classList.remove('is-path580');
+        }
+        var segs = groupEl.querySelectorAll('.mc-wb-guide580');
+        for (var s = 0; s < segs.length; s++) {
+          var seg = segs[s];
+          var lit = false;
+          if (on) {
+            var edge = seg.getAttribute('data-wb-edge580');
+            if (edge != null) {
+              lit = !!S[Number(edge)];
+            } else {
+              var col = seg.getAttribute('data-wb-col580');
+              if (col != null) {
+                var ci = Number(col);
+                var rowI = Number(seg.getAttribute('data-wb-row580'));
+                lit = !!S[ci] && ci !== node.idx && pc[ci] != null && rowI <= pc[ci];
+              }
+            }
+          }
+          if (lit) seg.classList.add('is-on580'); else seg.classList.remove('is-on580');
+        }
+        if (on) node.el.classList.add('is-chain-self580'); else node.el.classList.remove('is-chain-self580');
+      } catch (e) { report(e); }
+    };
+    for (var q = 0; q < nodes.length; q++) {
+      (function (node) {
+        var rowEl2 = node.el;
+        if (rowEl2.__mcChainNode580 === node) return;
+        rowEl2.__mcChainNode580 = node;
+        rowEl2.addEventListener('mouseenter', function () { applyChain(node, true); });
+        rowEl2.addEventListener('mouseleave', function () { applyChain(node, false); });
+        rowEl2.addEventListener('focusin', function () { applyChain(node, true); });
+        rowEl2.addEventListener('focusout', function () { applyChain(node, false); });
+      })(nodes[q]);
+    }
+  }
+
+  function tnWbTree580(host) {
+    try {
+      if (!host || !host.querySelectorAll) return;
+      var bodies = host.querySelectorAll('.mc-wb-body');
+      for (var i = 0; i < bodies.length; i++) {
+        var groups = bodies[i].querySelectorAll('.mc-wb-group');
+        for (var g = 0; g < groups.length; g++) tnWbGuide580(groups[g]);
+      }
+    } catch (e) { report(e); }
+  }
+
+  // ---- C2：renderWorkbench 最外层包装（today 追加今日已完成分组 + 树线） ----
+  if (!renderWorkbench.__mcWbTree580) {
+    var __mcWbRenderBase580 = renderWorkbench;
+    renderWorkbench = function (host) {
+      try { __mcWbRenderBase580(host); } catch (e) { report(e); }
+      try {
+        if (!host || !host.querySelector) return;
+        var f = panelState.wbFilter || 'all';
+        var body = host.querySelector('.mc-wb-body');
+        if (body) {
+          if (f === 'today') {
+            var g = wbEvents();
+            var ct = (g && g.completedToday) || [];
+            if (ct.length) {
+              var cmpT = T('已完成', 'Completed');
+              var exists = false;
+              var gs = body.querySelectorAll('.mc-wb-group');
+              for (var gi = 0; gi < gs.length; gi++) {
+                var tn = gs[gi].querySelector ? gs[gi].querySelector('.mc-wb-group-title') : null;
+                if (tn && String(tn.textContent || '').trim() === cmpT) { exists = true; break; }
+              }
+              if (!exists && typeof wbGroup === 'function') {
+                var emptyEl = body.querySelector('.mc-wb-empty');
+                if (emptyEl && emptyEl.parentNode) emptyEl.parentNode.removeChild(emptyEl);
+                wbGroup(body, cmpT, ct, 'completed');
+              }
+            }
+          }
+          if (body.querySelector('.mc-wb-row') && body.querySelector('.mc-wb-empty')) {
+            var em = body.querySelector('.mc-wb-empty');
+            if (em && em.parentNode) em.parentNode.removeChild(em);
+          }
+        }
+        tnWbTree580(host);
+      } catch (e) { report(e); }
+    };
+    renderWorkbench.__mcWbTree580 = true;
+  }
+
+  // ---- D：重绘时保留创建栏（keep .mc-create-bar 并复挂焦点与光标） ----
+  if (typeof drawCalendar === 'function' && !drawCalendar.__mcKeepBar580) {
+    var __mcDrawBase580 = drawCalendar;
+    drawCalendar = function () {
+      var host = calState.container;
+      var keep = null, keepFocus = false, selStart = 0, selEnd = 0;
+      try {
+        if (host && host.querySelector) {
+          var bar = host.querySelector('.mc-create-bar');
+          if (bar && bar.parentNode === host) {
+            keep = bar;
+            var active = (typeof document !== 'undefined') ? document.activeElement : null;
+            keepFocus = !!(active && bar.contains && bar.contains(active) && String(active.tagName || '').toUpperCase() === 'INPUT');
+            if (keepFocus) {
+              try { selStart = active.selectionStart || 0; selEnd = active.selectionEnd || 0; } catch (_) { selStart = 0; selEnd = 0; }
+            }
+            bar.parentNode.removeChild(bar);
+          }
+        }
+      } catch (e0) { keep = null; }
+      var ret = __mcDrawBase580.apply(this, arguments);
+      try {
+        if (keep && host && host.appendChild) {
+          // 还原为第一个子节点（与 showCreateBar 的插入位置一致）
+          if (host.firstChild) host.insertBefore(keep, host.firstChild);
+          else host.appendChild(keep);
+          if (keepFocus) {
+            var inp = keep.querySelector('input');
+            if (inp) {
+              try { inp.focus({ preventScroll: true }); } catch (_) { try { inp.focus(); } catch (_) { /* noop */ } }
+              try { inp.setSelectionRange(selStart, selEnd); } catch (_) { /* noop */ }
+            }
+          }
+        }
+      } catch (e1) { report(e1); }
+      return ret;
+    };
+    drawCalendar.__mcKeepBar580 = true;
+  }
+
+  // ---- E：双栏右栏迷你日历点击日期列空白处 -> 该日创建栏 ----
+  function tnSplitDayCreate580() {
+    try {
+      if (typeof window === 'undefined' || !window.addEventListener || typeof document === 'undefined') return;
+      if (window.__mcSplitDayCreate580) return;
+      window.__mcSplitDayCreate580 = true;
+      window.addEventListener('click', function (e) {
+        try {
+          var t = e && e.target;
+          if (!t || !t.closest) return;
+          if (t.closest('.mc-tn-splitblk, .mc-tn-splitmore, .mc-create-bar')) return;
+          var col = t.closest('.mc-tn-splitday');
+          if (!col) return;
+          if (!calState || !calState.container) return;
+          var key = String(col.getAttribute('data-date') || '');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
+          showCreateBar(calState.container, key, null);
+        } catch (err) { report(err); }
+      }, false);
+    } catch (e) { report(e); }
+  }
+  tnSplitDayCreate580();
+
+  // ---- F：appendToDaily 加固 + createTask 结果提示 ----
+  if (typeof appendToDaily === 'function' && !appendToDaily.__mcSafe580) {
+    appendToDaily = async function (dayKey, line) {
+      var d = fromKey(dayKey);
+      var path = '';
+      try {
+        if (ctxRef && ctxRef.daily && typeof ctxRef.daily.path === 'function') {
+          path = await ctxRef.daily.path(d);
+        }
+      } catch (e0) { report(e0); }
+      path = path ? String(path).replace(/\\/g, '/') : '';
+      // 宿主无日记路径：优先写 Inbox 目标笔记（与侧栏快捷输入同落点），否则回落日记目录
+      if (!path) {
+        var inbox = String(settings.panelInbox || '').trim();
+        if (inbox) {
+          try {
+            var ex0 = ctxRef.vault.exists ? await ctxRef.vault.exists(inbox) : true;
+            if (!ex0 && ctxRef.vault.create) await ctxRef.vault.create(inbox, '');
+            var cur0 = '';
+            try { cur0 = String(await ctxRef.vault.read(inbox) || ''); } catch (eR0) { report(eR0); throw eR0; }
+            var arr0 = cur0.split('\n');
+            if (!arr0.length || (arr0.length === 1 && !arr0[0])) arr0 = [];
+            var sec0 = String(settings.panelSection || '').trim().replace(/^#+\s*/, '');
+            if (sec0) {
+              var at0 = -1;
+              for (var i0 = 0; i0 < arr0.length; i0++) {
+                if (arr0[i0].trim().replace(/^#+\s*/, '') === sec0) { at0 = i0; break; }
+              }
+              if (at0 >= 0) {
+                var j0 = at0 + 1;
+                while (j0 < arr0.length && !arr0[j0].trim()) j0++;
+                arr0.splice(j0, 0, line);
+              } else {
+                arr0.push('', '## ' + sec0, line);
+              }
+            } else {
+              arr0.push(line);
+            }
+            await writeLines(inbox, arr0);
+            return { path: inbox, line: Math.max(1, arr0.length) };
+          } catch (eI) { report(eI); }
+        }
+        var dir = '';
+        try { dir = typeof dailyDirToken === 'function' ? String(dailyDirToken() || '') : '日记'; } catch (_) { dir = '日记'; }
+        dir = dir.replace(/^\/+|\/+$/g, '');
+        path = (dir ? dir + '/' : '') + dayKey + '.md';
+      }
+      if (!ctxRef || !ctxRef.vault) throw new Error('vault unavailable');
+      var exists = false;
+      var wasCreated = false;
+      try { exists = ctxRef.vault.exists ? await ctxRef.vault.exists(path) : true; } catch (e1) { report(e1); exists = false; }
+      if (!exists) {
+        try {
+          await ctxRef.vault.create(path, '# ' + dayKey + '\n');
+          wasCreated = true;
+        } catch (eC) {
+          var existsNow = false;
+          try { existsNow = ctxRef.vault.exists ? await ctxRef.vault.exists(path) : false; } catch (_) { existsNow = false; }
+          if (!existsNow) {
+            try {
+              if (ctxRef.vault && typeof ctxRef.vault.mkdir === 'function') {
+                var segs = path.split('/').slice(0, -1);
+                var cur = '';
+                for (var si = 0; si < segs.length; si++) {
+                  cur = cur ? cur + '/' + segs[si] : segs[si];
+                  try { await ctxRef.vault.mkdir(cur); } catch (_) { /* noop */ }
+                }
+                await ctxRef.vault.create(path, '# ' + dayKey + '\n');
+                wasCreated = true;
+              } else {
+                throw eC;
+              }
+            } catch (eM) { report(eM); throw eC; }
+          }
+        }
+      }
+      var text = '';
+      try { text = await ctxRef.vault.read(path); } catch (e3) { report(e3); if (wasCreated) text = '# ' + dayKey + '\n'; else throw e3; }
+      // 新建文件后若回读为空（宿主读缓存滞后），按新建内容兜底，避免后续拼接把文件标题冲掉
+      if (wasCreated && !String(text || '').trim()) text = '# ' + dayKey + '\n';
+      var body = String(text || '').replace(/\s*$/, '');
+      var next = (body ? body + '\n' : '') + line + '\n';
+      await writeLines(path, next);
+      return { path: path, line: Math.max(1, next.split('\n').length - 1) };
+    };
+    appendToDaily.__mcSafe580 = true;
+  }
+
+  if (typeof createTask === 'function' && !createTask.__mcSafe580) {
+    var __mcCreateTaskBase580 = createTask;
+    createTask = async function (dayKey, minutes, title, endMinutes) {
+      var ttl = String(title == null ? '' : title).trim();
+      if (!ttl) return;
+      try {
+        await __mcCreateTaskBase580.apply(this, arguments);
+        try {
+          var host580 = (typeof calState !== 'undefined' && calState) ? calState.container : null;
+          var bar580 = (host580 && host580.querySelector) ? host580.querySelector('.mc-create-bar') : null;
+          if (bar580 && bar580.parentNode) bar580.parentNode.removeChild(bar580);
+        } catch (_) { /* noop */ }
+        toast(T('已创建「' + ttl + '」', 'Created "' + ttl + '"'));
+      } catch (e) {
+        report(e);
+        toast(T('创建任务失败：' + ((e && e.message) || e), 'Failed to create task: ' + ((e && e.message) || e)), 'error');
+      }
+    };
+    createTask.__mcSafe580 = true;
+  }
+
+  // 5.9.0 第 27 层：带时段的任务行不再只依赖宿主任务索引（仅追加；幂等）
+  //   A) parseDailyText 赋值覆盖（__mcDailyTime590）：原先 sourceTasks 打开时，带显式日期的任务行
+  //      一律跳过、只由宿主任务索引提供；若索引条目正文丢了时段（或索引尚未更新），该行就变成全天 /
+  //      完全不可见（日 / 3 日 / 周视图只画带时刻的块）。改为只跳过「无时段」的任务行，带时段的任务行
+  //      由日记正文直接产出，带完整 start/end/timeToken。
+  //   B) recalcIndex 覆盖（__mcRecalcMerge590）：沿用原实现（base 先入列、origin 去重、pendingPatches、
+  //      排序规则不变），仅把「同 origin 后到者直接丢弃」改为合并：后到事件带 start 而先到者没有时，
+  //      把 start/end/allDay/timeToken/timeKind 补给先到者；先到者缺 end 而后者有时补 end。
+  //      这样宿主任务索引与日记正文同源不重复，且任一方缺时段都能被另一方补齐。
+
+  // 归档键：宿主任务索引 line 为 0 基、日记解析 lineBase=1 为 1 基，统一折算成 1 基的 path:line 才能同源去重
+  function __mcKey590(ev) {
+    if (!ev) return '';
+    if (ev.path && ev.line !== null && ev.line !== undefined) {
+      var ln = Number(ev.line);
+      if (isFinite(ln)) return String(ev.path) + ':' + (ev.lineBase === 0 ? ln + 1 : ln);
+    }
+    return String(ev.origin || ev.id || '');
+  }
+
+  // ---- A) parseDailyText 覆盖（幂等标记 __mcDailyTime590） ----
+  if (!parseDailyText.__mcDailyTime590) {
+    parseDailyText = function (text, path, dayKey) {
+      try {
+        var lines = String(text || '').split('\n');
+        var out = [];
+        var last = null, lastIndent = -1;
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i];
+          if (!line.trim()) continue;
+          var indent = (line.match(/^\s*/) || [''])[0].length;
+          var ev = parseLine(line, dayKey, path, i + 1, true);
+          if (!ev) continue;
+          // 任务行一律由日记正文产出：同日同行的宿主条目由 recalcIndex 按 1 基 path:line 合并去重
+          // （宿主条目优先，缺时段时由这里补 start/end）；宿主索引延迟或漏扫时，这里就是唯一来源
+          if (indent > lastIndent && last) {
+            last.children.push(line.trim());
+            continue;
+          }
+          if (!ev.isTask && ev.start === null) continue;
+          out.push(ev);
+          last = ev;
+          lastIndent = indent;
+        }
+        return out;
+      } catch (e) {
+        report(e);
+        return [];
+      }
+    };
+    parseDailyText.__mcDailyTime590 = true;
+  }
+
+  // ---- B) recalcIndex 覆盖（幂等标记 __mcRecalcMerge590） ----
+  if (!recalcIndex.__mcRecalcMerge590) {
+    recalcIndex = function (rangeStart, rangeEnd) {
+      var all = [];
+      var seenId = new Set();
+      var byOrigin = {};
+      function absorb(cur, inc) {
+        if (!cur || !inc) return;
+        var changed = false;
+        if (!cur.start && inc.start) {
+          cur.start = inc.start;
+          cur.end = inc.end;
+          cur.allDay = false;
+          cur.timeToken = inc.timeToken;
+          cur.timeKind = inc.timeKind;
+          changed = true;
+        } else if (cur.start && inc.start && inc.end && !cur.end) {
+          cur.end = inc.end;
+          changed = true;
+        }
+        // 宿主条目若丢了缩进 / 日期，也从日记正文补
+        if (changed && !cur.indent && inc.indent) cur.indent = inc.indent;
+        if (!cur.date && inc.date) cur.date = inc.date;
+      }
+      function push(list) {
+        for (var i = 0; i < list.length; i++) {
+          var ev = list[i];
+          if (!ev) continue;
+          var identity = __mcKey590(ev);
+          if (identity && Object.prototype.hasOwnProperty.call(byOrigin, identity)) {
+            absorb(all[byOrigin[identity]], ev);
+            continue;
+          }
+          if (seenId.has(identity)) continue;
+          seenId.add(identity);
+          if (ev.id) seenId.add(ev.id);
+          if (identity) byOrigin[identity] = all.length;
+          all.push(ev);
+        }
+      }
+      push(store.base);
+      push(store.periodTasks);
+      store.daily.forEach(function (list) { push(list); });
+      store.festivals.forEach(function (list) { push(list); });
+
+      applyPendingPatches(all);
+
+      var byDay = new Map();
+      for (var i = 0; i < all.length; i++) {
+        var ev = all[i];
+        if (!ev.date) continue;
+        var instances = expandEvent(ev, rangeStart || fromKey('1970-01-01'), rangeEnd || addDays(new Date(), 3650));
+        for (var j = 0; j < instances.length; j++) {
+          var e = instances[j];
+          if (!byDay.has(e.date)) byDay.set(e.date, []);
+          byDay.get(e.date).push(e);
+        }
+      }
+      byDay.forEach(function (list) {
+        list.sort(function (a, b) {
+          var ra = a.pType ? 1 : (a.allDay ? 2 : 0);
+          var rb = b.pType ? 1 : (b.allDay ? 2 : 0);
+          if (ra !== rb) return ra - rb;
+          if (ra === 1) {
+            var pa = PERIOD_RANK[a.pType] === undefined ? 9 : PERIOD_RANK[a.pType];
+            var pb = PERIOD_RANK[b.pType] === undefined ? 9 : PERIOD_RANK[b.pType];
+            if (pa !== pb) return pa - pb;
+          }
+          if (!a.allDay && !b.allDay && a.start && b.start) return a.start.getTime() - b.start.getTime();
+          return String(a.title).localeCompare(String(b.title), 'zh-CN');
+        });
+      });
+      store.all = all;
+      store.byDay = byDay;
+    };
+    recalcIndex.__mcRecalcMerge590 = true;
+  }
+
+  // 5.9.0 第 27 层补丁：工作台 wbEvents 包装（幂等标记 __mcWbDaily590）
+  //   工作台分组原先只读 store.base / store.backlog（宿主任务索引）。索引延迟或漏扫时，刚创建的任务
+  //   在日历里已能看到、工作台却没有。这里把 store.daily 中 isTask 且未被已知事件覆盖的行补进分组。
+  if (!wbEvents.__mcWbDaily590) {
+    var __mcWbEventsBase590 = wbEvents;
+    wbEvents = function () {
+      var g = __mcWbEventsBase590.apply(this, arguments);
+      try {
+        if (!g) return g;
+        var all = g.all || [];
+        var known = {};
+        var i;
+        for (i = 0; i < all.length; i++) known[__mcKey590(all[i])] = true;
+        var extra = [];
+        store.daily.forEach(function (list) {
+          for (var j = 0; j < list.length; j++) {
+            var ev = list[j];
+            if (!ev || !ev.isTask) continue;
+            var k = __mcKey590(ev);
+            if (!k || known[k]) continue;
+            known[k] = true;
+            extra.push(ev);
+          }
+        });
+        if (!extra.length) return g;
+        var today = dateKey(new Date());
+        var addAll = 0;
+        for (i = 0; i < extra.length; i++) {
+          var x = extra[i];
+          var d = x.date || '';
+          if (x.status === 'done') {
+            g.completed.push(x);
+            if (d === today) g.completedToday.push(x);
+          } else if (!d) {
+            g.unplanned.push(x);
+            g.counts.unplanned++;
+          } else if (d < today) {
+            g.overdue.push(x);
+            g.counts.overdue++;
+          } else if (d === today) {
+            g.today.push(x);
+            g.counts.today++;
+          } else {
+            g.upcoming.push(x);
+          }
+          addAll++;
+        }
+        g.counts.all += addAll;
+        g.all = all.concat(extra);
+      } catch (e) {
+        report(e);
+      }
+      return g;
+    };
+    wbEvents.__mcWbDaily590 = true;
+  }
+
+  // 5.10.0 第 28 层：创建后立即可见（本地乐观事件）+ 无标签任务按稳定身份分色（仅追加；幂等）
+  //   A) appendToDaily 包装（__mcPending510）：写入成功后用同一个 parseLine 造出事件放进 pending 队列，
+  //      不依赖宿主任务索引刷新，也不依赖写入后立即回读文件（真实宿主存在 1–3s 的读/索引滞后，
+  //      原来只能重启 Morz 等索引重建后才看到新建任务）。
+  //   B) recalcIndex 包装（__mcPending510）：5.9.0 合并版重建 store.all / store.byDay 后，
+  //      把尚未被真实事件覆盖的 pending 注入（按 1 基 path:line + 核心标题判重，真实事件到达即自动退出）。
+  //   C) wbEvents 包装（__mcPending510）：未进入分组的 pending 任务按日期补进对应分组并同步计数。
+  //   D) autoColorId 覆盖（__mcColor510）：无 #标签、未完成的任务按稳定身份（路径 + 核心标题）哈希到调色板，
+  //      不同任务颜色分散、同一任务重启后不变色；已完成仍 slate，周期任务与其它来源维持原来源色。
+  var __mcPendingNew510 = [];
+
+  // ---- A) appendToDaily 捕获 ----
+  if (typeof appendToDaily === 'function' && !appendToDaily.__mcPending510) {
+    var __mcAppendBase510 = appendToDaily;
+    appendToDaily = async function (dayKey, line) {
+      var res = await __mcAppendBase510.apply(this, arguments);
+      try {
+        if (res && res.path && res.line && line) {
+          var p = String(res.path).replace(/\\/g, '/');
+          var ln = Number(res.line);
+          try {
+            if (ctxRef && ctxRef.vault && ctxRef.vault.read) {
+              var curT = String(await ctxRef.vault.read(p) || '');
+              var curA = curT.split('\n');
+              var wantL = String(line).replace(/\s+$/, '');
+              if (!curA[ln - 1] || curA[ln - 1].replace(/\s+$/, '') !== wantL) {
+                for (var ri = curA.length - 1; ri >= 0; ri--) {
+                  if (curA[ri].replace(/\s+$/, '') === wantL) { ln = ri + 1; break; }
+                }
+              }
+            }
+          } catch (_ln) { /* noop */ }
+          var ev = parseLine(String(line), dayKey, p, ln, true);
+          if (ev) {
+            if (!ev.date) ev.date = dayKey;
+            __mcPendingNew510 = __mcPendingNew510.filter(function (x) { return !(x.path === p && x.line === ln); });
+            __mcPendingNew510.push({ path: p, line: ln, key: p + ':' + ln, ev: ev, at: Date.now() });
+          }
+        }
+      } catch (eP) { report(eP); }
+      return res;
+    };
+    appendToDaily.__mcPending510 = true;
+  }
+
+  // ---- B) recalcIndex 包装 ----
+  if (typeof recalcIndex === 'function' && !recalcIndex.__mcPending510) {
+    var __mcRecalcBase510 = recalcIndex;
+    recalcIndex = function (rangeStart, rangeEnd) {
+      __mcRecalcBase510.apply(this, arguments);
+      try {
+        if (!__mcPendingNew510.length) return;
+        var now = Date.now();
+        var keep = [];
+        for (var i = 0; i < __mcPendingNew510.length; i++) {
+          var p = __mcPendingNew510[i];
+          if (now - p.at > 60000) continue;
+          var hit = false;
+          var pk = coreTitleOf(p.ev);
+          for (var j = 0; j < store.all.length; j++) {
+            var e = store.all[j];
+            if (!e) continue;
+            // 判重放宽到「同文件 + 同核心标题」：写入瞬间回读滞后时行号可能差一行，按 path:line 对不齐
+            if (e.path === p.path && coreTitleOf(e) === pk) { hit = true; break; }
+          }
+          if (hit) continue;
+          keep.push(p);
+          store.all.push(p.ev);
+          var inst = expandEvent(p.ev, rangeStart || fromKey('1970-01-01'), rangeEnd || addDays(new Date(), 3650));
+          for (var k = 0; k < inst.length; k++) {
+            var ins = inst[k];
+            if (!ins.date) continue;
+            if (!store.byDay.has(ins.date)) store.byDay.set(ins.date, []);
+            store.byDay.get(ins.date).push(ins);
+          }
+        }
+        __mcPendingNew510 = keep;
+      } catch (eR) { report(eR); }
+    };
+    recalcIndex.__mcPending510 = true;
+  }
+
+  // ---- C) wbEvents 包装 ----
+  if (typeof wbEvents === 'function' && !wbEvents.__mcPending510) {
+    var __mcWbBase510 = wbEvents;
+    wbEvents = function () {
+      var g = __mcWbBase510.apply(this, arguments);
+      try {
+        if (!g || !__mcPendingNew510.length) return g;
+        var today = dateKey(new Date());
+        for (var i = 0; i < __mcPendingNew510.length; i++) {
+          var ev = __mcPendingNew510[i].ev;
+          if (!ev || !ev.isTask) continue;
+          var inAll = false;
+          var evK = coreTitleOf(ev);
+          for (var j = 0; j < g.all.length; j++) {
+            var ge = g.all[j];
+            if (ge && ge.path === ev.path && coreTitleOf(ge) === evK) { inAll = true; break; }
+          }
+          if (inAll) continue;
+          var d = ev.date || '';
+          if (ev.status === 'done') {
+            g.completed.push(ev);
+            if (d === today) g.completedToday.push(ev);
+          } else if (!d) { g.unplanned.push(ev); g.counts.unplanned++; }
+          else if (d < today) { g.overdue.push(ev); g.counts.overdue++; }
+          else if (d === today) { g.today.push(ev); g.counts.today++; }
+          else { g.upcoming.push(ev); }
+          g.all.push(ev);
+          g.counts.all++;
+        }
+      } catch (eW) { report(eW); }
+      return g;
+    };
+    wbEvents.__mcPending510 = true;
+  }
+
+  // ---- D) 无标签任务稳定分色 ----
+  if (typeof autoColorId === 'function' && !autoColorId.__mcColor510) {
+    autoColorId = function (ev) {
+      if (settings.colorMode === 'single') return PALETTE_MAP[settings.accentColor] ? settings.accentColor : 'blue';
+      var tag = tagOf(ev);
+      if (tag) return tagColorId(tag);
+      if (ev && ev.status === 'done') return 'slate';
+      if (ev && !ev.pType && (ev.isTask || ev.source === 'task' || ev.source === 'daily')) {
+        var pool = ['blue', 'violet', 'pink', 'rose', 'amber', 'emerald', 'teal'];
+        return pool[hashStr('task:' + sigKeyOf(ev)) % pool.length];
+      }
+      return SOURCE_COLOR[ev && ev.source] || 'blue';
+    };
+    autoColorId.__mcColor510 = true;
+  }
+
+  // 5.11.0 第 29 层：点击任务卡片不再切换完成状态（只认复选框 / 菜单按钮 / 键盘），并拦截卡片上的双击切换
+  //   A：window 捕获 click 记录本次点击是否为可切换控件，toggleTask 最外层包装据此拦掉整卡 click 触发的切换
+  //   B：window 捕获 dblclick 阻止卡片/时间块/看板卡/工作台行上的双击切换（复选框上的双击不拦）
+  (function () {
+    try {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (window.__mcCardToggleGuard511) return;
+      window.__mcCardToggleGuard511 = true;
+      var ALLOW_SEL = '.mc-wb-check,.mc-event-check,.mc-block-check,.mc-bd-check,.mc-tn-hollow-btn,button,[role="checkbox"],input,a,.mc-bd-grip';
+      var CARD_SEL = '.mc-wb-row,.mc-event,.mc-block,.mc-bd-card,.mc-tn-splitrow,.mc-tn-splitblk,.mc-list-row,.mc-list-event';
+      window.addEventListener('click', function (e) {
+        try {
+          var t = e && e.target;
+          if (!t || !t.closest) return;
+          if (t.closest(ALLOW_SEL)) window.__mcClickAllow511 = true;
+          else if (t.closest(CARD_SEL)) window.__mcClickAllow511 = false;
+          else window.__mcClickAllow511 = undefined;
+          window.setTimeout(function () { window.__mcClickAllow511 = undefined; }, 0);
+        } catch (_) { /* noop */ }
+      }, true);
+      window.addEventListener('dblclick', function (e) {
+        try {
+          var t = e && e.target;
+          if (!t || !t.closest) return;
+          if (t.closest('.mc-wb-check,.mc-event-check,.mc-block-check,.mc-bd-check')) return;
+          if (!t.closest(CARD_SEL)) return;
+          if (e.preventDefault) e.preventDefault();
+          if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        } catch (_) { /* noop */ }
+      }, true);
+    } catch (e) { report(e); }
+  })();
+
+  if (!toggleTask.__mcCardGuard511) {
+    var __mcToggleBase511 = toggleTask;
+    toggleTask = async function (id) {
+      try {
+        if (window.__mcClickAllow511 === false) return;
+      } catch (_) { /* noop */ }
+      return __mcToggleBase511.apply(this, arguments);
+    };
+    toggleTask.__mcCardGuard511 = true;
   }
 /* __CODE_ANCHOR__ */
 
