@@ -4800,6 +4800,11 @@
 .mc-bd-date513{flex:1 1 0;min-width:0;}
 .mc-bd-pop-dash513{flex:none;opacity:.55;}
 .mc-bd-timeblock513{display:flex;flex-direction:column;gap:6px;}
+
+/* 5.13.4 第 37 层：时间网格列宽自适应 + 横向滚动（周 / 日 / 3 日） */
+.mc-time-grid.mc-hscroll5135{overflow-x:auto;overflow-y:auto;}
+.mc-hscroll5135 .mc-time-head,.mc-hscroll5135 .mc-time-body,.mc-hscroll5135 .mc-time-allday{flex-shrink:0;}
+.mc-hscroll5135 .mc-time-gutter,.mc-hscroll5135 .mc-allday-gutter{position:sticky;left:0;z-index:30;background:var(--mc-surface,#fff);}
 /* __CSS_ANCHOR__ */
 `;
 
@@ -16098,6 +16103,247 @@
       return r;
     };
     tnDecorate.__mcKeepSearch5134 = true;
+  }
+  // 5.13.4 第 37 层：时间网格列宽自适应 + 横向滚动（仅追加；幂等）
+  //   问题：同一天并发任务多时，laneGeometry 的窄列分支把第 3 栏起叠到右半区（每层右移 12px），
+  //         后层盖住前层（周视图同列多个任务互相遮盖）。
+  //   方案：按当天最大并发 lane 数算所需最小列宽（每栏 >= 62px + gap + 轨道内边距），只加宽需要的天；
+  //         网格总宽超出容器时由 .mc-time-grid 横向滚动（时间刻度列 sticky 左侧），
+  //         块按新轨道宽度重算 left/right；滚动位置在重绘后保留。
+  var MC_LANE_MIN5135 = 62;
+  var MC_TRACK_PAD5135 = 16;
+  var MC_GUTTER_W5135 = 56;
+  var __mcGridSL5135 = 0;
+
+  function __mcLaneGap5135() {
+    try { return clamp(parseFloat(settings.laneGap) || 0, 0, 14); } catch (e) { return 6; }
+  }
+
+  function __mcFitCols5135(host) {
+    try {
+      var grid = host && host.querySelector ? host.querySelector('.mc-time-grid') : null;
+      if (!grid) return;
+      var cols = grid.querySelectorAll('.mc-time-col[data-date]');
+      var heads = grid.querySelectorAll('.mc-time-dayhead');
+      var n = cols.length;
+      if (!n || heads.length !== n) return;
+
+      var hostWidth = 900;
+      try { hostWidth = host.clientWidth || (host.parentElement && host.parentElement.clientWidth) || 900; } catch (e1) { hostWidth = 900; }
+      var baseW = Math.max(120, (hostWidth - 54) / n);
+      var startHour = clamp(settings.dayStartHour || 7, 0, 22);
+      var endHour = clamp(settings.dayEndHour || 22, startHour + 1, 24);
+      var gap = __mcLaneGap5135();
+
+      var widths = [];
+      var total = 0;
+      var widened = false;
+      for (var i = 0; i < n; i++) {
+        var key = cols[i].getAttribute('data-date');
+        var need = baseW;
+        try {
+          var evs = visibleEvents(key).filter(function (ev) { return !ev.allDay && ev.start; });
+          var geos = layoutLanes(evs, startHour, endHour, 46);
+          var maxLanes = 1;
+          for (var g = 0; g < geos.length; g++) {
+            var ln = geos[g].lanes || 1;
+            if (ln > maxLanes) maxLanes = ln;
+          }
+          if (maxLanes > 1) {
+            var minW = maxLanes * MC_LANE_MIN5135 + gap * (maxLanes - 1) + MC_TRACK_PAD5135;
+            if (minW > need) { need = minW; widened = true; }
+          }
+        } catch (e2) { report(e2); }
+        widths.push(need);
+        total += need;
+      }
+      if (!widened) return;
+
+      var roundW = [];
+      var totalW = MC_GUTTER_W5135;
+      for (var j0 = 0; j0 < n; j0++) {
+        var w0 = Math.round(widths[j0]);
+        roundW.push(w0);
+        totalW += w0;
+      }
+      grid.classList.add('mc-hscroll5135');
+      var head = grid.querySelector('.mc-time-head');
+      var body = grid.querySelector('.mc-time-body');
+      var allday = grid.querySelector('.mc-time-allday');
+      if (head) head.style.minWidth = totalW + 'px';
+      if (body) body.style.minWidth = totalW + 'px';
+      if (allday) allday.style.minWidth = totalW + 'px';
+
+      for (var j = 0; j < n; j++) {
+        var w = roundW[j];
+        if (heads[j] && heads[j].style) {
+          heads[j].style.flex = '0 0 ' + w + 'px';
+          heads[j].style.width = w + 'px';
+          heads[j].style.minWidth = '0';
+        }
+        if (cols[j] && cols[j].style) {
+          cols[j].style.flex = '0 0 ' + w + 'px';
+          cols[j].style.width = w + 'px';
+          cols[j].style.minWidth = '0';
+        }
+      }
+
+      var cells = grid.querySelector('.mc-allday-cells');
+      if (cells) {
+        var parts = [];
+        for (var k = 0; k < n; k++) {
+          var cw = roundW[k];
+          parts.push((k === n - 1 ? cw : cw - 1) + 'px');
+        }
+        cells.style.gridTemplateColumns = parts.join(' ');
+      }
+
+      // 按新轨道宽度重算块的水平分栏（窄列分支改为并排分栏）
+      for (var m = 0; m < n; m++) {
+        var col = cols[m];
+        try {
+          var dayKey = col.getAttribute('data-date');
+          var evs2 = visibleEvents(dayKey).filter(function (ev) { return !ev.allDay && ev.start; });
+          var geos2 = layoutLanes(evs2, startHour, endHour, 46);
+          var trackW = Math.max(60, roundW[m] - MC_TRACK_PAD5135);
+          var map = {};
+          var nodes = col.querySelectorAll('.mc-block[data-event-id]');
+          for (var q = 0; q < nodes.length; q++) map[String(nodes[q].getAttribute('data-event-id'))] = nodes[q];
+          for (var p = 0; p < geos2.length; p++) {
+            var node = map[String(geos2[p].ev && geos2[p].ev.id)];
+            if (!node) continue;
+            var gg = laneGeometry(geos2[p], trackW);
+            node.style.left = gg.left;
+            node.style.right = gg.right;
+            if (gg.zIndex) node.style.zIndex = String(gg.zIndex);
+          }
+        } catch (e3) { report(e3); }
+      }
+    } catch (e) { report(e); }
+  }
+
+  if (typeof renderTimeGrid === 'function' && !renderTimeGrid.__mcColFit5135) {
+    var __mcRenderTimeGridBase5135 = renderTimeGrid;
+    renderTimeGrid = function (host, range) {
+      var r = __mcRenderTimeGridBase5135.apply(this, arguments);
+      try { __mcFitCols5135(host); } catch (e) { report(e); }
+      return r;
+    };
+    renderTimeGrid.__mcColFit5135 = true;
+  }
+  if (typeof tnDecorate === 'function' && !tnDecorate.__mcColFit5135) {
+    var __mcDecorateFitBase5135 = tnDecorate;
+    tnDecorate = function (host) {
+      var r = __mcDecorateFitBase5135.apply(this, arguments);
+      try { __mcFitCols5135(host || calState.container || null); } catch (e) { report(e); }
+      return r;
+    };
+    tnDecorate.__mcColFit5135 = true;
+  }
+  if (typeof captureScroll === 'function' && !captureScroll.__mcHScroll5135) {
+    var __mcCaptureScrollBase5135 = captureScroll;
+    captureScroll = function () {
+      try {
+        var host = calState.container;
+        var g = host && host.querySelector ? host.querySelector('.mc-time-grid') : null;
+        __mcGridSL5135 = g ? (g.scrollLeft || 0) : 0;
+      } catch (e0) { /* noop */ }
+      return __mcCaptureScrollBase5135.apply(this, arguments);
+    };
+    captureScroll.__mcHScroll5135 = true;
+  }
+  if (typeof restoreScroll === 'function' && !restoreScroll.__mcHScroll5135) {
+    var __mcRestoreScrollBase5135 = restoreScroll;
+    restoreScroll = function (list) {
+      var r = __mcRestoreScrollBase5135.apply(this, arguments);
+      try {
+        var host = calState.container;
+        var g = host && host.querySelector ? host.querySelector('.mc-time-grid') : null;
+        if (g && __mcGridSL5135 > 0) {
+          g.scrollLeft = __mcGridSL5135;
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(function () {
+              try { if (g.isConnected && g.scrollLeft !== __mcGridSL5135) g.scrollLeft = __mcGridSL5135; } catch (e1) { /* noop */ }
+            });
+          }
+        }
+      } catch (e) { /* noop */ }
+      return r;
+    };
+    restoreScroll.__mcHScroll5135 = true;
+  }
+
+  // 5.13.4 第 38 层：持久搜索框节点 + 跨整页重绘恢复焦点与选区（仅追加；幂等）
+  //   问题：整页重绘先 host.replaceChildren() 再 tnDecorate，第 36 层包装拿到的 oldSearch 已被销毁，
+  //         新建输入框丢失焦点、正在输入的内容与选区（541 回归探针因此出现竞态失败）。
+  //   方案：记住首个 .mc-tn-search 节点为持久节点；重绘后若 fresh !== P 则用 P 替换 fresh 并同步
+  //         值/占位符/提示，按 focusin/mousedown 跟踪的聚焦态恢复焦点与选区。
+  var __mcSearchNode5136 = null; // 持久搜索框节点
+  var __mcSearchFocus5136 = false; // 搜索框是否处于聚焦态（含被整页重绘瞬时移除的情况）
+  var __mcSearchTrack5136 = false; // 事件监听只装一次
+
+  if (typeof tnDecorate === 'function' && !tnDecorate.__mcPersistSearch5136) {
+    var __mcDecorateBase5136 = tnDecorate;
+    tnDecorate = function (host) {
+      // 惰性安装一次全局焦点跟踪
+      if (!__mcSearchTrack5136) {
+        try {
+          if (typeof document !== 'undefined' && document && document.addEventListener) {
+            document.addEventListener('focusin', function (e) { __mcSearchFocus5136 = !!(__mcSearchNode5136 && e.target === __mcSearchNode5136); }, true);
+            document.addEventListener('mousedown', function (e) { if (!(__mcSearchNode5136 && e.target === __mcSearchNode5136)) __mcSearchFocus5136 = false; }, true);
+            // 失焦且节点仍连接在文档中 → 真实失焦清聚焦态；节点已被整页重绘移除（isConnected 为 false）→ 保留聚焦态供重绘后恢复焦点
+            document.addEventListener('focusout', function (e) {
+              if (__mcSearchNode5136 && e.target === __mcSearchNode5136) {
+                try { if (e.target.isConnected) __mcSearchFocus5136 = false; } catch (eO) { __mcSearchFocus5136 = false; }
+              }
+            }, true);
+            __mcSearchTrack5136 = true;
+          }
+        } catch (eT) { /* noop */ }
+      }
+      var P = __mcSearchNode5136;
+      var hadFocus = false, selA = null, selB = null;
+      try {
+        host = host || calState.container || null;
+        if (!P && host && host.querySelector) {
+          P = host.querySelector('.mc-tn-search');
+          if (P) __mcSearchNode5136 = P;
+        }
+        if (P) {
+          try { selA = P.selectionStart; selB = P.selectionEnd; } catch (e0) { selA = null; selB = null; }
+          hadFocus = (document.activeElement === P) || __mcSearchFocus5136;
+        }
+      } catch (e1) { /* noop */ }
+      var r = __mcDecorateBase5136.apply(this, arguments);
+      try {
+        if (P && host && host.querySelector) {
+          var fresh = host.querySelector('.mc-tn-search');
+          var want = String((typeof viewState !== 'undefined' && viewState && viewState.search) ? viewState.search : '');
+          if (fresh && fresh !== P) {
+            try { if (fresh.placeholder) P.placeholder = fresh.placeholder; if (fresh.title) P.title = fresh.title; } catch (e2) { /* noop */ }
+            if (fresh.parentNode) fresh.parentNode.replaceChild(P, fresh);
+            P.value = want;
+            if (hadFocus) {
+              try {
+                P.focus();
+                if (typeof selA === 'number' && P.setSelectionRange) P.setSelectionRange(selA, (typeof selB === 'number') ? selB : selA);
+              } catch (e3) { /* noop */ }
+            }
+          } else if (fresh === P) {
+            if (P.value !== want) P.value = want;
+            if (hadFocus && document.activeElement !== P) {
+              try {
+                P.focus();
+                if (typeof selA === 'number' && P.setSelectionRange) P.setSelectionRange(selA, (typeof selB === 'number') ? selB : selA);
+              } catch (e4) { /* noop */ }
+            }
+          }
+          if (document.activeElement === P) __mcSearchFocus5136 = true;
+        }
+      } catch (e5) { report(e5); }
+      return r;
+    };
+    tnDecorate.__mcPersistSearch5136 = true;
   }
 /* __CODE_ANCHOR__ */
 
