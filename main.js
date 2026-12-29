@@ -4789,6 +4789,17 @@
 .mc-toolbar .mc-mode-btn.is-on{background:rgba(var(--mc-rgb,96,165,250),.22);opacity:1;font-weight:650;}
 .mc-toolbar .mc-mode-btn:focus-visible{outline:1.5px solid var(--mc-wb-accent,var(--mc-tn-accent,#60a5fa));outline-offset:1px;}
 @media (prefers-reduced-motion: reduce){.mc-toolbar .mc-mode-btn{transition:none;}}
+/* 5.13.0 第 31 层：圆角统一 6px + 模式控件矩阵 + 筛选弹层时间筛选 */
+.mc-tn-tab,.mc-tn-tab-add,.mc-bd-title,.mc-filter,.mc-tn-filterbadge{border-radius:6px!important;}
+.mc-toolbar .mc-mode-seg{border-radius:6px!important;}
+.mc-toolbar .toolbar-button,.mc-toolbar .mc-view-select{border-radius:6px!important;}
+.mc-vmode-noncal513 .mc-filters{display:none!important;}
+.mc-mode-hide513{display:none!important;}
+.mc-toolbar.is-board>.mc-bd-nav-hide.mc-keep-new513{display:inline-flex;align-items:center;}
+.mc-bd-pop-range513{display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:0;}
+.mc-bd-date513{flex:1 1 0;min-width:0;}
+.mc-bd-pop-dash513{flex:none;opacity:.55;}
+.mc-bd-timeblock513{display:flex;flex-direction:column;gap:6px;}
 /* __CSS_ANCHOR__ */
 `;
 
@@ -10957,7 +10968,7 @@
             var t = list[i];
             if (!t) continue;
             var path = t.path || (t.file && t.file.path) || null;
-            var line = t.line || t.lineNumber || null;
+            var line = (t.line !== undefined && t.line !== null && t.line !== '') ? t.line : ((t.lineNumber !== undefined && t.lineNumber !== null && t.lineNumber !== '') ? t.lineNumber : null);
             var raw = t.text || t.title || '';
             // 此时 parseLine 已含第 1 层原生语法剥离
             var ev = parseLine(raw, null, path, line, false);
@@ -15229,6 +15240,864 @@
       return r;
     };
     drawCalendar.__mcModeSeg512 = true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5.13.0 第 31 层：模式感知控件矩阵 + 时间筛选（目标时间 / 创建时间）+ 看板时间设定
+  //   - 模式分段保持 5.12.0 的「日历 | 看板」两段；列表 / 议程 / 甘特仍在视图下拉
+  //   - 控件矩阵（日历 / 看板 / 列表 / 议程 / 甘特）：
+  //       排序：仅列表；属性：看板（改名「卡片字段」）/ 列表 / 议程；筛选与搜索：全部
+  //       内容条「+ 新建」隐藏，唯一主创建为工具栏「+ 新建」（看板态保留、默认今天；列内 ＋ 仍可指定列）
+  //       来源胶囊：日历模式留在视图头部；看板 / 列表 / 议程 / 甘特挪进筛选弹层「来源」分组
+  //   - 事件附带 ev.dates = { scheduled, start, due, done, created, cancelled }（只读扩展，不改 ev.date / start / end）
+  //   - 筛选弹层新增「时间」分组：目标时间（⏳/🛫/📅 任一）、创建时间（➕）
+  //   - 看板卡片右键菜单新增「时间」块：设定 / 清除目标时间（⏳）与创建时间（➕），写回任务行
+  //   - 所有新增 UI 用文字与原生 date 输入，不使用 emoji 作为图标
+  var TNC513_TIME_MODES = [
+    ['any', '任意', 'Any'],
+    ['today', '今天', 'Today'],
+    ['week', '本周', 'This week'],
+    ['month', '本月', 'This month'],
+    ['overdue', '逾期', 'Overdue'],
+    ['unset', '未设置', 'Not set'],
+    ['range', '自定义区间', 'Custom range']
+  ];
+  var TNC513_CREATE_MODES = [
+    ['any', '任意', 'Any'],
+    ['today', '今天', 'Today'],
+    ['week', '本周', 'This week'],
+    ['month', '本月', 'This month'],
+    ['unset', '未设置', 'Not set'],
+    ['range', '自定义区间', 'Custom range']
+  ];
+
+  // ---- 1) 事件行内日期字段解析（⏳ scheduled / 🛫 start / 📅 due / ✅ done / ➕ created / ❌ cancelled）----
+  function tnc513DatesFromRaw(raw) {
+    var out = { scheduled: null, start: null, due: null, done: null, created: null, cancelled: null };
+    var s = String(raw || '');
+    if (!s) return out;
+    var m;
+    var re = /(⏳|🛫|📅|✅|➕|❌)\s*(\d{4}-\d{2}-\d{2})/g;
+    while ((m = re.exec(s))) {
+      var k = m[1] === '⏳' ? 'scheduled' : m[1] === '🛫' ? 'start' : m[1] === '📅' ? 'due'
+        : m[1] === '✅' ? 'done' : m[1] === '➕' ? 'created' : 'cancelled';
+      if (!out[k]) out[k] = m[2];
+    }
+    var re2 = /\[(scheduled|start|due|done|created|cancelled)::\s*(\d{4}-\d{2}-\d{2})[^\]]*\]/gi;
+    while ((m = re2.exec(s))) {
+      var k2 = String(m[1] || '').toLowerCase();
+      if (out[k2] === null || out[k2] === undefined) out[k2] = m[2];
+    }
+    return out;
+  }
+  function tnc513Dates(ev) {
+    var empty = { scheduled: null, start: null, due: null, done: null, created: null, cancelled: null };
+    if (!ev) return empty;
+    var raw = String(ev.raw || '');
+    var cache = ev.__mcDates513;
+    if (cache && cache.raw === raw && cache.dates) return cache.dates;
+    var d = tnc513DatesFromRaw(raw);
+    if (!d.due && !d.scheduled && !d.start && ev.source === 'frontmatter' && ev.date) d.due = ev.date;
+    ev.dates = d;
+    ev.__mcDates513 = { raw: raw, dates: d };
+    return d;
+  }
+  if (typeof parseLine === 'function' && !parseLine.__mcDates513) {
+    var __mcParseLineBase513 = parseLine;
+    parseLine = function (raw, fallbackKey, path, lineNo, fromDaily) {
+      var ev = __mcParseLineBase513.apply(this, arguments);
+      try {
+        if (!ev) return ev;
+        var rawStr = String(raw != null ? raw : (ev.raw || ''));
+        var d = tnc513DatesFromRaw(rawStr);
+        ev.dates = d;
+        ev.__mcDates513 = { raw: rawStr, dates: d };
+        // 基础 parseLine 已剥掉 ⏳/🛫/📅/✅/❌，➕ 会残留在标题里：剥掉（剥空则保留原标题）
+        if (ev.title && String(ev.title).indexOf('➕') >= 0) {
+          var t = String(ev.title).replace(/➕\s*\d{4}-\d{2}-\d{2}/g, ' ').replace(/\s+/g, ' ').trim();
+          if (t) ev.title = t;
+        }
+      } catch (e) { report(e); }
+      return ev;
+    };
+    parseLine.__mcDates513 = true;
+  }
+
+  // ---- 2) 时间筛选匹配（目标时间 ⏳/🛫/📅 任一；创建时间 ➕）----
+  function tnc513RangeHit(dates, mode, from, to) {
+    if (!mode || mode === 'any') return true;
+    if (mode === 'unset') return !dates.length;
+    if (!dates.length) return false;
+    var now = new Date();
+    var today = dateKey(now);
+    var i;
+    if (mode === 'today') {
+      for (i = 0; i < dates.length; i++) if (dates[i] === today) return true;
+      return false;
+    }
+    if (mode === 'week') {
+      var ws = startOfWeek(now, weekStartNum());
+      var a = dateKey(ws), b = dateKey(addDays(ws, 6));
+      for (i = 0; i < dates.length; i++) if (dates[i] >= a && dates[i] <= b) return true;
+      return false;
+    }
+    if (mode === 'month') {
+      var ym = today.slice(0, 7);
+      for (i = 0; i < dates.length; i++) if (String(dates[i]).slice(0, 7) === ym) return true;
+      return false;
+    }
+    if (mode === 'overdue') {
+      for (i = 0; i < dates.length; i++) if (dates[i] < today) return true;
+      return false;
+    }
+    if (mode === 'range') {
+      if (!from && !to) return true;
+      for (i = 0; i < dates.length; i++) {
+        if (from && dates[i] < from) continue;
+        if (to && dates[i] > to) continue;
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+  function tnc513TimeMatch(ev) {
+    var f = viewState.filters || {};
+    var tm = String(f.tmode || 'any');
+    var cm = String(f.cmode || 'any');
+    if (tm === 'any' && cm === 'any') return true;
+    var d = tnc513Dates(ev);
+    if (tm !== 'any') {
+      if (tm === 'overdue' && (ev.status === 'done' || ev.status === 'cancelled')) return false;
+      var td = [];
+      if (d.scheduled) td.push(d.scheduled);
+      if (d.start) td.push(d.start);
+      if (d.due) td.push(d.due);
+      if (!tnc513RangeHit(td, tm, String(f.tfrom || ''), String(f.tto || ''))) return false;
+    }
+    if (cm !== 'any') {
+      var cd = d.created ? [d.created] : [];
+      if (!tnc513RangeHit(cd, cm, String(f.cfrom || ''), String(f.cto || ''))) return false;
+    }
+    return true;
+  }
+  if (typeof boardFilter === 'function' && !boardFilter.__mcTime513) {
+    var __mcBoardFilterBase513 = boardFilter;
+    boardFilter = function (ev) {
+      try {
+        if (!__mcBoardFilterBase513.apply(this, arguments)) return false;
+        return tnc513TimeMatch(ev);
+      } catch (e) { report(e); return false; }
+    };
+    boardFilter.__mcTime513 = true;
+  }
+
+  // ---- 3) 模式控件矩阵 ----
+  var TNC513_MATRIX = {
+    calendar: { sort: false, props: false, filter: true, search: true, inFilter: false },
+    board: { sort: false, props: true, filter: true, search: true, inFilter: true },
+    list: { sort: true, props: true, filter: true, search: true, inFilter: true },
+    agenda: { sort: false, props: true, filter: true, search: true, inFilter: true },
+    gantt: { sort: false, props: false, filter: true, search: true, inFilter: true }
+  };
+  function tnc513ModeKey(v) {
+    var s = String(v || '');
+    return (s === 'board' || s === 'list' || s === 'agenda' || s === 'gantt') ? s : 'calendar';
+  }
+  function tnc513Sync(host) {
+    try {
+      host = host || calState.container || null;
+      var key = tnc513ModeKey(calState.view);
+      var rule = TNC513_MATRIX[key] || TNC513_MATRIX.calendar;
+      if (host && host.classList) {
+        host.classList.toggle('mc-vmode-noncal513', key !== 'calendar');
+        if (host.setAttribute) host.setAttribute('data-mc-vmode513', key);
+      }
+      var bar = host && host.querySelector ? host.querySelector('.mc-viewbar') : null;
+      if (bar && bar.querySelectorAll) {
+        var acts = bar.querySelectorAll('.mc-tn-act');
+        for (var i = 0; i < acts.length; i++) {
+          var a = acts[i];
+          var k = String(a.getAttribute('data-tn-act') || '');
+          var show = true;
+          if (k === 'sort') show = !!rule.sort;
+          else if (k === 'props') show = !!rule.props;
+          else if (k === 'new') show = false;
+          a.classList.toggle('mc-mode-hide513', !show);
+          if (k === 'props') {
+            a.textContent = key === 'board'
+              ? ('☰ ' + T('卡片字段', 'Card fields'))
+              : ('☰ ' + T('属性', 'Properties'));
+            a.title = key === 'board'
+              ? T('卡片上显示的字段', 'Fields shown on cards')
+              : T('显示哪些属性', 'Choose visible properties');
+          }
+        }
+        var seps = bar.querySelectorAll('.mc-tn-sep');
+        for (var s = 0; s < seps.length; s++) seps[s].classList.add('mc-mode-hide513');
+      }
+      var tb = calState.toolbar;
+      if (tb && tb.querySelectorAll) {
+        var newBtn = tb.__mcKeepNew513;
+        if (!newBtn || !tb.contains(newBtn)) {
+          newBtn = null;
+          var tbs = tb.querySelectorAll('.toolbar-button');
+          for (var b = 0; b < tbs.length; b++) {
+            var tx = String(tbs[b].textContent || '').replace(/\s+/g, '');
+            if (tx === '新建' || tx === 'New') { newBtn = tbs[b]; break; }
+          }
+          tb.__mcKeepNew513 = newBtn;
+        }
+        if (newBtn) newBtn.classList.add('mc-keep-new513');
+      }
+    } catch (e) { report(e); }
+  }
+  // 看板态点击工具栏「+ 新建」默认今天（其余模式仍按锚点日期）
+  if (typeof showCreateBar === 'function' && !showCreateBar.__mcBoardToday513) {
+    var __mcShowCreateBase513 = showCreateBar;
+    showCreateBar = function (host, dayKey, minutes, endMinutes) {
+      try {
+        if (calState.view === 'board') dayKey = dateKey(new Date());
+      } catch (e) { report(e); }
+      return __mcShowCreateBase513.call(this, host, dayKey, minutes, endMinutes);
+    };
+    showCreateBar.__mcBoardToday513 = true;
+  }
+
+  // ---- 4) 写入日期字段：目标时间 → ⏳（清掉其它 ⏳/🛫/📅 与 [scheduled|start|due::]），创建时间 → ➕ ----
+  async function tnc513SetDates(ev, targetDate, createdDate) {
+    if (!ev || ev.virtual || ev.writable === false) {
+      toast(T('只读来源的卡片不能改时间', 'Read-only cards cannot change dates'));
+      return false;
+    }
+    try {
+      var base = await baseRawOf(ev);
+      var line = String(base || '');
+      var next = line;
+      if (targetDate !== undefined) {
+        var hasT = /(⏳|🛫|📅)\s*\d{4}-\d{2}-\d{2}/.test(next) || /\[(scheduled|start|due)::/i.test(next);
+        if (targetDate || hasT) {
+          next = next.replace(/\s*(⏳|🛫|📅)\s*\d{4}-\d{2}-\d{2}/g, '').replace(/\s*\[(scheduled|start|due)::\s*[^\]]+\]/gi, '');
+          next = next.replace(/\s+$/, '');
+          if (targetDate) next = next + ' ⏳ ' + targetDate;
+        }
+      }
+      if (createdDate !== undefined) {
+        var hasC = /➕\s*\d{4}-\d{2}-\d{2}/.test(next) || /\[created::/i.test(next);
+        if (createdDate || hasC) {
+          next = next.replace(/\s*➕\s*\d{4}-\d{2}-\d{2}/g, '').replace(/\s*\[created::\s*[^\]]+\]/gi, '');
+          next = next.replace(/\s+$/, '');
+          if (createdDate) next = next + ' ➕ ' + createdDate;
+        }
+      }
+      if (next === line) return false;
+      ev.__mcDates513 = null;
+      await boardWriteLine(ev, next);
+      return true;
+    } catch (err) { report(err); return false; }
+  }
+
+  function tnc513DateInput(val) {
+    var i = el('input', 'mc-bd-input mc-bd-date513');
+    try { i.type = 'date'; } catch (e) { i.type = 'text'; }
+    i.value = String(val || '');
+    return i;
+  }
+
+  // ---- 5) 看板卡片右键菜单：时间分组（目标时间 / 创建时间），插在「来源」分区之前 ----
+  function tnc513TimeBlock(ev) {
+    var d = tnc513Dates(ev);
+    var box = el('div', 'mc-bd-timeblock513');
+    box.append(boardPopSec(T('时间', 'Dates')));
+    var oldT = d.scheduled || d.due || d.start || '';
+    var oldC = d.created || '';
+    var tIn = tnc513DateInput(oldT);
+    var cIn = tnc513DateInput(oldC);
+    box.append(boardPopRow(T('目标时间', 'Target date'), tIn));
+    box.append(boardPopRow(T('创建时间', 'Created'), cIn));
+    var save = el('button', 'mc-bd-pop-save', T('保存时间', 'Save dates'));
+    save.type = 'button';
+    save.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var td = String(tIn.value || '').trim();
+      var cd = String(cIn.value || '').trim();
+      var tArg = td !== oldT ? td : undefined;
+      var cArg = cd !== oldC ? cd : undefined;
+      if (tArg !== undefined || cArg !== undefined) void tnc513SetDates(ev, tArg, cArg);
+      var p = box.closest ? box.closest('.mc-bd-popup') : null;
+      if (p && p.__mcClose) p.__mcClose();
+    });
+    box.append(save);
+    [tIn, cIn].forEach(function (inp) {
+      inp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); save.click(); }
+        else if (e.key === 'Escape') {
+          e.stopPropagation();
+          var p = box.closest ? box.closest('.mc-bd-popup') : null;
+          if (p && p.__mcClose) p.__mcClose();
+        }
+      });
+    });
+    return box;
+  }
+  if (typeof boardCardMenu === 'function' && !boardCardMenu.__mcTime513) {
+    var __mcCardMenuBase513 = boardCardMenu;
+    boardCardMenu = function (ev, card, e) {
+      var ret = __mcCardMenuBase513.apply(this, arguments);
+      try {
+        if (ev && !(ev.virtual || ev.writable === false) && typeof document !== 'undefined' && document.body && document.body.querySelector) {
+          var pop = document.body.querySelector('.mc-bd-popup');
+          if (pop && !pop.querySelector('.mc-bd-timeblock513')) {
+            var blk = tnc513TimeBlock(ev);
+            var secs = pop.querySelectorAll('.mc-bd-pop-sec');
+            var srcSec = null;
+            for (var i = 0; i < secs.length; i++) {
+              var t = String(secs[i].textContent || '');
+              if (t === '来源' || t === 'Source') { srcSec = secs[i]; break; }
+            }
+            if (srcSec && srcSec.parentNode === pop) pop.insertBefore(blk, srcSec);
+            else {
+              var anchor = pop.querySelector('.mc-bd-pop-src');
+              if (anchor && anchor.parentNode === pop) pop.insertBefore(blk, anchor);
+              else pop.append(blk);
+            }
+          }
+        }
+      } catch (err) { report(err); }
+      return ret;
+    };
+    boardCardMenu.__mcTime513 = true;
+  }
+
+  // ---- 6) 筛选弹层重写：原 标签 / 排除状态 / 层级 / 搜索 + 时间（目标 / 创建）+ 来源（仅非日历模式）----
+  tnFilterPopup = function (btn) {
+    boardPopup(btn, function (p) {
+      try {
+        p.append(boardPopTitle(T('筛选', 'Filter')));
+        if (!viewState.filters || typeof viewState.filters !== 'object') viewState.filters = {};
+        var f = viewState.filters;
+        var tagsIn = boardInput(f.tags || '', 'work, urgent');
+        p.append(boardPopRow(T('标签（任一）', 'Tags (any)'), tagsIn));
+        var stIn = boardInput(f.statuses || '', 'done, cancelled');
+        p.append(boardPopRow(T('排除状态', 'Hide statuses'), stIn));
+        var lvSel = boardSelect([
+          ['all', T('全部', 'All')],
+          ['top', T('仅顶层', 'Top level only')],
+          ['sub', T('仅子任务', 'Subtasks only')]
+        ], f.level || 'all');
+        p.append(boardPopRow(T('层级', 'Level'), lvSel));
+        var qIn = boardInput(viewState.search || '', T('关键词', 'Keyword'));
+        p.append(boardPopRow(T('搜索', 'Search'), qIn));
+
+        p.append(boardPopSec(T('时间', 'Time')));
+        var tSel = boardSelect(TNC513_TIME_MODES.map(function (o) { return [o[0], T(o[1], o[2])]; }), f.tmode || 'any');
+        p.append(boardPopRow(T('目标时间', 'Target date'), tSel));
+        var tFrom = tnc513DateInput(f.tfrom || '');
+        var tTo = tnc513DateInput(f.tto || '');
+        var tRange = el('div', 'mc-bd-pop-range513');
+        tRange.append(tFrom, el('span', 'mc-bd-pop-dash513', '~'), tTo);
+        var tRangeRow = boardPopRow(T('目标区间', 'Target range'), tRange);
+        p.append(tRangeRow);
+        var cSel = boardSelect(TNC513_CREATE_MODES.map(function (o) { return [o[0], T(o[1], o[2])]; }), f.cmode || 'any');
+        p.append(boardPopRow(T('创建时间', 'Created'), cSel));
+        var cFrom = tnc513DateInput(f.cfrom || '');
+        var cTo = tnc513DateInput(f.cto || '');
+        var cRange = el('div', 'mc-bd-pop-range513');
+        cRange.append(cFrom, el('span', 'mc-bd-pop-dash513', '~'), cTo);
+        var cRangeRow = boardPopRow(T('创建区间', 'Created range'), cRange);
+        p.append(cRangeRow);
+        var syncRange = function () {
+          tRangeRow.style.display = tSel.value === 'range' ? '' : 'none';
+          cRangeRow.style.display = cSel.value === 'range' ? '' : 'none';
+        };
+        tSel.addEventListener('change', syncRange);
+        cSel.addEventListener('change', syncRange);
+        syncRange();
+
+        var rule = TNC513_MATRIX[tnc513ModeKey(calState.view)] || TNC513_MATRIX.calendar;
+        var srcBoxes = {};
+        if (rule.inFilter) {
+          p.append(boardPopSec(T('来源', 'Sources')));
+          var icsOn = false;
+          try { icsOn = !!(settings.icsAutoScan || (typeof icsPatterns === 'function' && icsPatterns().length)); } catch (_ics) { icsOn = false; }
+          Object.keys(SOURCE_LABELS).forEach(function (src) {
+            if (src === 'ics' && !icsOn) return;
+            var line = el('label', 'mc-bd-checkline');
+            var cb = el('input');
+            cb.type = 'checkbox';
+            cb.checked = !(calState.hiddenSources && calState.hiddenSources[src]);
+            cb.setAttribute('data-src513', src);
+            srcBoxes[src] = cb;
+            line.append(cb, el('span', null, L(SOURCE_LABELS[src])));
+            p.append(line);
+          });
+        }
+
+        var ok = el('button', 'mc-bd-pop-save', T('保存', 'Save'));
+        ok.type = 'button';
+        ok.addEventListener('click', function (e) {
+          e.stopPropagation();
+          viewState.filters.tags = String(tagsIn.value || '').trim();
+          viewState.filters.statuses = String(stIn.value || '').trim();
+          viewState.filters.level = lvSel.value === 'top' || lvSel.value === 'sub' ? lvSel.value : 'all';
+          if (!viewState.filters.sources || typeof viewState.filters.sources !== 'object') viewState.filters.sources = {};
+          viewState.search = String(qIn.value || '').trim();
+          viewState.filters.tmode = String(tSel.value || 'any');
+          viewState.filters.tfrom = String(tFrom.value || '');
+          viewState.filters.tto = String(tTo.value || '');
+          viewState.filters.cmode = String(cSel.value || 'any');
+          viewState.filters.cfrom = String(cFrom.value || '');
+          viewState.filters.cto = String(cTo.value || '');
+          if (rule.inFilter) {
+            calState.hiddenSources = calState.hiddenSources || {};
+            Object.keys(srcBoxes).forEach(function (src) { calState.hiddenSources[src] = !srcBoxes[src].checked; });
+          }
+          if (p.__mcClose) p.__mcClose();
+          drawCalendar();
+        });
+        p.append(ok);
+        var fields = [tagsIn, stIn, qIn, tFrom, tTo, cFrom, cTo, tSel, cSel, lvSel];
+        fields.forEach(function (inp) {
+          inp.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); ok.click(); }
+            else if (e.key === 'Escape') { e.stopPropagation(); if (p.__mcClose) p.__mcClose(); }
+          });
+        });
+      } catch (err) { report(err); }
+    });
+  };
+
+  // ---- 7) 视图切换 / 重绘后同步模式矩阵 ----
+  if (typeof tnDecorate === 'function' && !tnDecorate.__mcMatrix513) {
+    var __mcDecorateBase513 = tnDecorate;
+    tnDecorate = function (host) {
+      var r = __mcDecorateBase513.apply(this, arguments);
+      tnc513Sync(host);
+      return r;
+    };
+    tnDecorate.__mcMatrix513 = true;
+  }
+  if (typeof drawCalendar === 'function' && !drawCalendar.__mcMatrix513) {
+    var __mcDrawBase513 = drawCalendar;
+    drawCalendar = function () {
+      var r = __mcDrawBase513.apply(this, arguments);
+      tnc513Sync();
+      return r;
+    };
+    drawCalendar.__mcMatrix513 = true;
+  }
+  // ---- 5.13.0 第 31 层（续）：日历 / 列表 / 议程 / 甘特 视图同样应用时间筛选 ----
+  if (typeof visibleEvents === 'function' && !visibleEvents.__mcTime513) {
+    var __mcVisibleEventsBase513 = visibleEvents;
+    visibleEvents = function (dayKey) {
+      var list = __mcVisibleEventsBase513.apply(this, arguments);
+      try {
+        if (!list || !list.length) return list;
+        var f = viewState.filters || {};
+        if (String(f.tmode || 'any') === 'any' && String(f.cmode || 'any') === 'any') return list;
+        return list.filter(function (ev) { return tnc513TimeMatch(ev); });
+      } catch (e) { report(e); return list; }
+    };
+    visibleEvents.__mcTime513 = true;
+  }
+  if (typeof renderGantt === 'function' && !renderGantt.__mcTime513) {
+    var __mcGanttBase513 = renderGantt;
+    renderGantt = function (host, range) {
+      var orig = store.all;
+      try {
+        var f = viewState.filters || {};
+        if (String(f.tmode || 'any') !== 'any' || String(f.cmode || 'any') !== 'any') {
+          store.all = (orig || []).filter(function (ev) { return tnc513TimeMatch(ev); });
+        }
+        return __mcGanttBase513.apply(this, arguments);
+      } catch (e) { report(e); return undefined; }
+      finally { store.all = orig; }
+    };
+    renderGantt.__mcTime513 = true;
+  }
+
+  // 5.13.1 第 32 层：看板补齐「日记正文解析出的任务」（与日历 / 列表 / 工作台同源；仅追加；幂等）
+  //   现象：宿主任务索引（ctx.meta.tasks）未收录某条日记任务行时（索引延迟 / 宿主漏扫），日历 / 列表 /
+  //        工作台都能由日记正文（store.daily）兜底显示，看板 boardEvents 只读 store.base / store.periodTasks /
+  //        store.backlog，卡片缺失（例如 "- [ ] 12:45 - 17:15 3131 ⏳ 2026-12-28" 这类带时段任务行）。
+  //   做法：boardEvents 包装（幂等标记 __mcDailyExtra5131）——以 1 基 path:line（__mcKey590）去重：
+  //        先记下返回值里的键，再记下 store.base / store.backlog 的键（已被 boardFilter 过滤掉的同一行不补回），
+  //        然后把 store.daily 中 isTask 且键未出现的事件补进结果；补入前同样过 boardFilter（来源隐藏 / 状态 /
+  //        看板范围 / 层级 / 时间筛选与看板其它卡片一致）。
+  if (typeof boardEvents === 'function' && typeof __mcKey590 === 'function' && !boardEvents.__mcDailyExtra5131) {
+    var __mcBoardEventsBase5131 = boardEvents;
+    boardEvents = function () {
+      var list = __mcBoardEventsBase5131.apply(this, arguments);
+      try {
+        var known = {};
+        var i, j;
+        if (list && list.length) {
+          for (i = 0; i < list.length; i++) { var lk = __mcKey590(list[i]); if (lk) known[lk] = true; }
+        }
+        var pool = (store.base || []).concat(store.backlog || []);
+        for (i = 0; i < pool.length; i++) { var pk = __mcKey590(pool[i]); if (pk) known[pk] = true; }
+        var extra = [];
+        store.daily.forEach(function (dl) {
+          if (!dl) return;
+          for (j = 0; j < dl.length; j++) {
+            var ev = dl[j];
+            if (!ev || !ev.isTask) continue;
+            var k = __mcKey590(ev);
+            if (!k || known[k]) continue;
+            known[k] = true;
+            if (boardFilter(ev)) extra.push(ev);
+          }
+        });
+        if (extra.length) list = (list || []).concat(extra);
+      } catch (e) { report(e); }
+      return list;
+    };
+    boardEvents.__mcDailyExtra5131 = true;
+  }
+
+  // 5.13.2 第 33 层：多级（缩进）任务行也由日记正文产出独立事件（仅追加；幂等）
+  //   现象：缩进的带时段任务行（如 "  - [ ] 12:45 - 17:15 123 ⏳ 2026-12-28"）跟在父任务行之后时，
+  //        5.9.0 覆盖的 parseDailyText 先把「缩进 > 上一事件缩进」的行并入父事件 children 再判断任务，
+  //        该行不再产出独立事件；宿主任务索引漏扫（索引延迟 / 宿主不索引子任务）时，看板 / 日历 / 列表 /
+  //        工作台全部看不到这条。
+  //   做法：再覆盖一次 parseDailyText（幂等标记 __mcDailyNested5132）——先分流：任务行（ev.isTask）无论缩进
+  //        都作为独立事件 push（保留 ev.indent 供树形缩进 / 层级过滤 / 看板分栏）；只有非任务且缩进更深的
+  //        续行才并入父事件 children。任务行与宿主任务索引的同源去重仍由 recalcIndex 按 1 基 path:line 完成。
+  if (typeof parseDailyText === 'function' && !parseDailyText.__mcDailyNested5132) {
+    parseDailyText = function (text, path, dayKey) {
+      try {
+        var lines = String(text || '').split('\n');
+        var out = [];
+        var last = null, lastIndent = -1;
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i];
+          if (!line.trim()) continue;
+          var indent = (line.match(/^\s*/) || [''])[0].length;
+          var ev = parseLine(line, dayKey, path, i + 1, true);
+          if (!ev) continue;
+          if (ev.isTask) {
+            out.push(ev);
+            last = ev;
+            lastIndent = indent;
+            continue;
+          }
+          if (indent > lastIndent && last) {
+            last.children.push(line.trim());
+            continue;
+          }
+          if (ev.start === null) continue;
+          out.push(ev);
+          last = ev;
+          lastIndent = indent;
+        }
+        return out;
+      } catch (e) {
+        report(e);
+        return [];
+      }
+    };
+    parseDailyText.__mcDailyNested5132 = true;
+  }
+
+  // 5.13.3 第 34 层：宿主任务索引漏扫的补集扫描（仅追加；幂等）
+  //   现象：`- [ ] 12:45 - 17:15 123 ⏳ 2026-12-29` 这类「行首时间段」任务行在真实宿主里
+  //        ctx.meta.tasks() 不返回，看板 / 日历 / 列表 / 工作台全部看不到；store.daily 又受
+  //        sourceDaily 与 ctx.daily.path 口径影响，不能作为唯一来源。
+  //   做法：
+  //   A) loadMetaTasks 赋值包装（幂等标记 __mcVaultScan5133）：宿主索引结果照旧，再用
+  //      ctx.vault.snapshot()（宿主 3 秒 TTL 的全库文本快照）扫一遍全库 markdown 的复选框任务行，
+  //      对 1 基 path:line 未出现在 seen 的行用同一个 parseLine 产出事件（0 基行号，与宿主同源），
+  //      有日期进返回值（store.base），无日期进 store.backlog；不依赖 sourceDaily / ctx.daily。
+  //   B) ensureRange 覆盖（幂等标记 __mcDailyRead5133）：读日记不再以 ctx.vault.exists 为前置，
+  //      ctx.daily.path 口径对不上时用全库快照按 `YYYY-MM-DD.md` 文件名兜底（优先路径里含 /YYYY/MM/ 的嵌套日记）。
+
+  async function __mcReadText5133(path) {
+    try {
+      if (!path || !ctxRef || !ctxRef.vault || typeof ctxRef.vault.read !== 'function') return '';
+      var t = await ctxRef.vault.read(path);
+      return typeof t === 'string' ? t : '';
+    } catch (e) { return ''; }
+  }
+
+  async function __mcDailyPathMap5133() {
+    var map = {};
+    try {
+      var keys = [];
+      var snap = null;
+      if (ctxRef && ctxRef.vault && typeof ctxRef.vault.snapshot === 'function') {
+        try { snap = await ctxRef.vault.snapshot(); } catch (e0) { snap = null; }
+      }
+      if (snap && typeof snap.forEach === 'function') {
+        snap.forEach(function (v, p) { if (p) keys.push(String(p)); });
+      } else if (ctxRef && ctxRef.vault && typeof ctxRef.vault.list === 'function') {
+        var lst = (await ctxRef.vault.list()) || [];
+        for (var i = 0; i < lst.length; i++) if (lst[i] && lst[i].path) keys.push(String(lst[i].path));
+      }
+      for (var j = 0; j < keys.length; j++) {
+        var p = keys[j];
+        var parts = String(p).split('/');
+        var m = /^(\d{4})-(\d{2})-(\d{2})\.md$/i.exec(parts[parts.length - 1] || '');
+        if (!m) continue;
+        var k = m[1] + '-' + m[2] + '-' + m[3];
+        var cur = map[k];
+        if (!cur) { map[k] = p; continue; }
+        // 同名多份（如 周记/2026-12-28.md 与 2026/12/2026-12-28.md）：优先路径带 /YYYY/MM/ 的那份
+        var scoreNew = (p.indexOf('/' + m[1] + '/' + m[2] + '/') >= 0 ? 2 : (p.indexOf('/' + m[1] + '/') >= 0 ? 1 : 0));
+        var scoreCur = (cur.indexOf('/' + m[1] + '/' + m[2] + '/') >= 0 ? 2 : (cur.indexOf('/' + m[1] + '/') >= 0 ? 1 : 0));
+        if (scoreNew > scoreCur) map[k] = p;
+      }
+    } catch (e) { report(e); }
+    return map;
+  }
+
+  // ---- A) loadMetaTasks 包装：宿主索引漏扫的行由全库快照补齐（幂等标记 __mcVaultScan5133）----
+  if (typeof loadMetaTasks === 'function' && !loadMetaTasks.__mcVaultScan5133) {
+    var __mcLoadMetaTasksBase5133 = loadMetaTasks;
+    loadMetaTasks = async function (seen) {
+      var out = [];
+      try {
+        var baseOut = await __mcLoadMetaTasksBase5133.apply(this, arguments);
+        if (baseOut && baseOut.length) out = baseOut;
+      } catch (e) { report(e); }
+      try {
+        if (!ctxRef || !ctxRef.vault) return out;
+        var snap = null;
+        if (typeof ctxRef.vault.snapshot === 'function') {
+          try { snap = await ctxRef.vault.snapshot(); } catch (e1) { snap = null; }
+        }
+        if (!snap || typeof snap.forEach !== 'function') return out;
+        var extra = [];
+        snap.forEach(function (text, path) {
+          try {
+            if (!path || typeof text !== 'string' || text.indexOf('[') < 0) return;
+            var lines = text.split('\n');
+            for (var i = 0; i < lines.length; i++) {
+              var ln = lines[i];
+              if (!ln || ln.indexOf('[') < 0) continue;
+              if (!/^\s*(?:[-*+]\s+)?\[[^\]]\]/.test(ln)) continue;
+              var key = String(path) + ':' + i;
+              if (seen && typeof seen.has === 'function') {
+                if (seen.has(key)) continue;
+                if (typeof seen.add === 'function') seen.add(key);
+              }
+              var ev = parseLine(ln, null, String(path), i, false);
+              if (!ev || !ev.isTask) continue;
+              extra.push(ev);
+            }
+          } catch (e2) { report(e2); }
+        });
+        for (var x = 0; x < extra.length; x++) {
+          if (extra[x].date) out.push(extra[x]);
+          else store.backlog.push(extra[x]);
+        }
+      } catch (e) { report(e); }
+      return out;
+    };
+    loadMetaTasks.__mcVaultScan5133 = true;
+  }
+
+  // ---- B) ensureRange 覆盖：不依赖 vault.exists，日记路径口径不一致时按文件名兜底（幂等标记 __mcDailyRead5133）----
+  if (typeof ensureRange === 'function' && !ensureRange.__mcDailyRead5133) {
+    ensureRange = async function (startDate, endDate) {
+      if (!startDate || !endDate || isNaN(startDate.getTime()) || isNaN(endDate.getTime())) return;
+      var d = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate(), 12);
+      var end = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 12);
+      var guard = 0;
+      var dayMap = null;
+      while (d <= end && guard++ < 120) {
+        var k = dateKey(d);
+        if (!store.dailyLoaded.has(k)) {
+          var events = [];
+          try {
+            if (settings.sourceDaily && ctxRef.daily && ctxRef.daily.path) {
+              var path = null;
+              try { path = await ctxRef.daily.path(d); } catch (e0) { path = null; }
+              var text = path ? await __mcReadText5133(path) : '';
+              if (!text) {
+                if (!dayMap) dayMap = await __mcDailyPathMap5133();
+                var alt = dayMap[k];
+                if (alt && alt !== path) {
+                  path = alt;
+                  text = await __mcReadText5133(alt);
+                }
+              }
+              if (text) events = parseDailyText(text, path, k);
+            }
+          } catch (e) { report(e); }
+          store.daily.set(k, events);
+          store.dailyLoaded.add(k);
+        }
+        if (!store.festivals.has(k)) {
+          if (!settings.showHolidays || !settings.sourceFestivals) store.festivals.set(k, []);
+          else {
+            var names = festivalNames(d, settings.holidayPack);
+            if (names.length) {
+              store.festivals.set(k, [{
+                id: 'festival:' + k,
+                source: 'festival', path: null, line: null, raw: '', title: names.join(' · '),
+                date: k, start: null, end: null, allDay: true, status: 'todo', priority: '',
+                children: [], virtual: false, writable: false, recurrence: '', leading: '',
+                indent: 0, dateField: '', explicitDate: true
+              }]);
+            } else store.festivals.set(k, []);
+          }
+        }
+        d = addDays(d, 1);
+      }
+    };
+    ensureRange.__mcDailyRead5133 = true;
+  }
+
+  // 5.13.3 第 35 层：列表 / 议程 / 甘特 提升为顶部模式分段（与 日历 / 看板 并列）（仅追加；幂等）
+  //   - 分段顺序：日历 | 看板 | 列表 | 议程 | 甘特（纯文字，不用 emoji 图标）
+  //   - 视图下拉只保留日历子视图：月 / 周 / 日 / 3日；非日历模式下下拉隐藏（mc-tn-sel-hide）
+  //   - 切换逻辑沿用 5.12.0：进看板 / 列表 / 议程 / 甘特记录最后日历视图，回到日历恢复；看板 / 甘特清双栏
+  var TN_MODE5133 = [
+    ['calendar', '日历', 'Calendar'],
+    ['board', '看板', 'Board'],
+    ['list', '列表', 'List'],
+    ['agenda', '议程', 'Agenda'],
+    ['gantt', '甘特', 'Gantt']
+  ];
+  var TN_CALVIEWS5133 = { month: 1, week: 1, day: 1, '3day': 1 };
+  function tnModeOf5133(v) {
+    return (v === 'board' || v === 'list' || v === 'agenda' || v === 'gantt') ? v : 'calendar';
+  }
+  function tnModeGo5133(mode) {
+    try {
+      var cur = tnModeOf5133(calState.view);
+      if (mode === cur) return;
+      if (mode === 'calendar') {
+        var back = calState.__mcLastCal512 || boardState.returnView || 'month';
+        if (!TN_CALVIEWS5133[back]) back = 'month';
+        calState.view = back;
+      } else {
+        if (cur === 'calendar' && TN_CALVIEWS5133[calState.view]) calState.__mcLastCal512 = calState.view;
+        if (mode === 'board') boardState.returnView = calState.__mcLastCal512 || calState.view || 'month';
+        if (mode === 'board' || mode === 'gantt') viewState.split = false;
+        calState.view = mode;
+      }
+      if (typeof syncViewSelect === 'function') syncViewSelect();
+      if (calendarApi && calendarApi.refresh) void calendarApi.refresh();
+      tnModeSync512();
+    } catch (e) { report(e); }
+  }
+  function tnModeSync512() {
+    try {
+      var bar = calState.toolbar;
+      tnLockBox512(bar);
+      if (!bar) return;
+      var cur = tnModeOf5133(calState.view);
+      var calView = TN_CALVIEWS5133[calState.view] ? calState.view : (calState.__mcLastCal512 || 'month');
+      if (TN_CALVIEWS5133[calState.view]) calState.__mcLastCal512 = calState.view;
+      if (cur === 'board') viewState.split = false;
+      var sel = bar.querySelector ? bar.querySelector('.mc-view-select') : null;
+      if (sel && !sel.__mcCalOnly5133) {
+        sel.__mcCalOnly5133 = true;
+        var opts = sel.options || [];
+        for (var i = opts.length - 1; i >= 0; i--) {
+          var ov = opts[i].value;
+          if (ov === 'board' || ov === 'list' || ov === 'agenda' || ov === 'gantt') {
+            if (opts[i].parentNode) opts[i].parentNode.removeChild(opts[i]);
+          }
+        }
+      }
+      if (sel) {
+        if (sel.value !== calView && TN_CALVIEWS5133[sel.value]) sel.value = calView;
+        sel.classList.toggle('mc-tn-sel-hide', cur !== 'calendar');
+      }
+      var seg = bar.__mcModeSeg512;
+      if (!seg || !seg.parentNode || seg.__mcModeN5133 !== TN_MODE5133.length) {
+        if (seg && seg.parentNode) seg.parentNode.removeChild(seg);
+        seg = el('div', 'mc-mode-seg');
+        seg.setAttribute('role', 'group');
+        seg.__mcModeN5133 = TN_MODE5133.length;
+        for (var m = 0; m < TN_MODE5133.length; m++) {
+          var b = el('button', 'mc-mode-btn', L([TN_MODE5133[m][1], TN_MODE5133[m][2]]));
+          b.type = 'button';
+          b.setAttribute('data-mc-mode', TN_MODE5133[m][0]);
+          b.addEventListener('click', (function (mode) { return function () { tnModeGo5133(mode); }; })(TN_MODE5133[m][0]));
+          seg.append(b);
+        }
+        bar.insertBefore(seg, bar.firstChild);
+        bar.__mcModeSeg512 = seg;
+      }
+      var kids = seg.children;
+      for (var k = 0; k < kids.length; k++) {
+        var mk = kids[k].getAttribute('data-mc-mode');
+        var active = mk === cur;
+        kids[k].classList.toggle('is-on', active);
+        kids[k].setAttribute('aria-pressed', active ? 'true' : 'false');
+        for (var t = 0; t < TN_MODE5133.length; t++) {
+          if (TN_MODE5133[t][0] !== mk) continue;
+          kids[k].textContent = L([TN_MODE5133[t][1], TN_MODE5133[t][2]]);
+          kids[k].title = T('切换到' + TN_MODE5133[t][1] + '模式', 'Switch to ' + TN_MODE5133[t][2]);
+        }
+      }
+    } catch (e) { report(e); }
+  }
+  // 5.13.3 第 36 层：两处回归修补（仅追加；幂等）
+  //   1) syncViewSelect 包装（__mcCalSync5134）：非日历视图（list/agenda/gantt/board）下
+  //      视图下拉不再有对应 option，直接 sel.value = calState.view 会变成空串；改为下拉恒显示
+  //      最后使用的日历视图（__mcLastCal512，兜底 month），并顺带同步模式分段与控件矩阵。
+  //   2) tnDecorate 包装（__mcKeepSearch5134）：工具栏每次重绘都会新建搜索框 input 节点，
+  //      输入过程中节点被替换会丢焦点/打断输入法/出现「输入后值被清空」的竞态；重绘后把
+  //      旧搜索框节点放回新位置（值同步为最新、焦点与光标恢复），节点不再被替换。
+  if (typeof syncViewSelect === 'function' && !syncViewSelect.__mcCalSync5134) {
+    var __mcSyncViewSelectBase5134 = syncViewSelect;
+    syncViewSelect = function () {
+      var r = __mcSyncViewSelectBase5134.apply(this, arguments);
+      try {
+        var v = calState.view;
+        var isCal = !!(TN_CALVIEWS5133 && TN_CALVIEWS5133[v]);
+        if (isCal) calState.__mcLastCal512 = v;
+        var bar = calState.toolbar;
+        var sel = bar && bar.querySelector ? bar.querySelector('.mc-view-select') : null;
+        if (sel) {
+          var calView = isCal ? v : (calState.__mcLastCal512 || 'month');
+          if (!TN_CALVIEWS5133[calView]) calView = 'month';
+          if (sel.value !== calView) sel.value = calView;
+        }
+        if (typeof tnModeSync512 === 'function') tnModeSync512();
+        if (typeof tnc513Sync === 'function') tnc513Sync();
+      } catch (e) { report(e); }
+      return r;
+    };
+    syncViewSelect.__mcCalSync5134 = true;
+  }
+  if (typeof tnDecorate === 'function' && !tnDecorate.__mcKeepSearch5134) {
+    var __mcDecorateBase5134 = tnDecorate;
+    tnDecorate = function (host) {
+      var oldSearch = null;
+      try {
+        host = host || calState.container || null;
+        if (host && host.querySelector) oldSearch = host.querySelector('.mc-tn-search');
+      } catch (e0) { oldSearch = null; }
+      var r = __mcDecorateBase5134.apply(this, arguments);
+      try {
+        if (oldSearch && host && host.querySelector) {
+          var freshSearch = host.querySelector('.mc-tn-search');
+          if (freshSearch && freshSearch !== oldSearch && freshSearch.parentNode) {
+            oldSearch.value = freshSearch.value;
+            var keepFocus = false, selA = null, selB = null;
+            try {
+              keepFocus = (document.activeElement === freshSearch);
+              selA = freshSearch.selectionStart;
+              selB = freshSearch.selectionEnd;
+            } catch (e1) { keepFocus = false; }
+            freshSearch.parentNode.replaceChild(oldSearch, freshSearch);
+            if (keepFocus) {
+              try {
+                oldSearch.focus();
+                if (typeof selA === 'number' && oldSearch.setSelectionRange) oldSearch.setSelectionRange(selA, typeof selB === 'number' ? selB : selA);
+              } catch (e2) { /* noop */ }
+            }
+          }
+        }
+      } catch (e3) { report(e3); }
+      return r;
+    };
+    tnDecorate.__mcKeepSearch5134 = true;
   }
 /* __CODE_ANCHOR__ */
 
