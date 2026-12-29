@@ -9,7 +9,7 @@ A native calendar and task plugin for Morz. Plan, edit and review tasks without 
 - Plugin id: `morz-calendar-tasks`
 - Repository: `juestchaos/morz-calendar-task`
 - Author: PKMer
-- Version: 5.13.4
+- Version: 5.13.5
 
 ## Highlights
 
@@ -47,6 +47,9 @@ A native calendar and task plugin for Morz. Plan, edit and review tasks without 
 - In Calendar mode the view dropdown offers month, week, day and 3 days.
 - List, Agenda and Gantt are top-level modes, not dropdown items.
 - View preset tabs switch the whole display setup: view, sort, properties, filter, board.
+- Board, Agenda and Gantt hide the result count and the view preset group.
+- Board keeps its own board tabs; Agenda and Gantt keep only the split toggle, aligned right.
+- List and Agenda show a week strip: click a day to filter, click Today to return to today.
 - Toolbar `+ New` is the single create entry in every view.
 - `◧` (or `Shift+S` / `Alt+S`) toggles the split view.
 

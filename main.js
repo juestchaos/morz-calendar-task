@@ -4805,6 +4805,9 @@
 .mc-time-grid.mc-hscroll5135{overflow-x:auto;overflow-y:auto;}
 .mc-hscroll5135 .mc-time-head,.mc-hscroll5135 .mc-time-body,.mc-hscroll5135 .mc-time-allday{flex-shrink:0;}
 .mc-hscroll5135 .mc-time-gutter,.mc-hscroll5135 .mc-allday-gutter{position:sticky;left:0;z-index:30;background:var(--mc-surface,#fff);}
+
+/* 5.13.5 第 39 层：议程 / 甘特下工具行仅剩双栏按钮，靠右与显示段相邻 */
+.mc-tn-tabs.mc-tabs-right515{justify-content:flex-end;}
 /* __CSS_ANCHOR__ */
 `;
 
@@ -16345,6 +16348,63 @@
     };
     tnDecorate.__mcPersistSearch5136 = true;
   }
+
+  // 5.13.5 第 39 层：看板 / 议程 / 甘特模式隐藏工具行的结果数状态段与「视图」预设组（看板保留「看板」标签组，
+  //   议程 / 甘特只剩双栏按钮并靠右）；列表 / 议程周历条的「今天」按钮改为真正的「回到今天」
+  //   （锚点回今天 + 周历条回本周 + 清空日过滤）。
+  function __mcChrome515(host) {
+    try {
+      host = host || calState.container || null;
+      if (!host || !host.querySelector) return;
+      var key = (typeof tnc513ModeKey === 'function') ? tnc513ModeKey(calState.view) : 'calendar';
+      var hide = (key === 'board' || key === 'agenda' || key === 'gantt');
+      var bar = host.querySelector('.mc-viewbar');
+      if (bar) {
+        var state = bar.querySelector('.mc-tn-state');
+        if (state) state.classList.toggle('mc-mode-hide513', hide);
+        var tabs = bar.querySelector('.mc-tn-tabs');
+        if (tabs) {
+          var pre = tabs.querySelectorAll('[data-scope="preset"]');
+          for (var i = 0; i < pre.length; i++) pre[i].classList.toggle('mc-mode-hide513', hide);
+          var seps = tabs.querySelectorAll('.mc-tn-groupsep');
+          for (var s = 0; s < seps.length; s++) seps[s].classList.toggle('mc-mode-hide513', hide);
+          tabs.classList.toggle('mc-tabs-right515', hide && key !== 'board');
+        }
+      }
+      var wbToday = host.querySelector('.mc-tn-weekbtn-today');
+      if (wbToday) wbToday.title = T('回到今天', 'Jump to today');
+    } catch (e) { report(e); }
+  }
+
+  if (typeof tnc513Sync === 'function' && !tnc513Sync.__mcChrome515) {
+    var __mcTnc513SyncBase515 = tnc513Sync;
+    tnc513Sync = function (host) {
+      var r = __mcTnc513SyncBase515.apply(this, arguments);
+      __mcChrome515(host);
+      return r;
+    };
+    tnc513Sync.__mcChrome515 = true;
+  }
+
+  // 周历条「今天」：window 捕获阶段覆盖按钮自身旧闭包（旧行为只把 weekOffset 归零）
+  if (typeof window !== 'undefined' && window.addEventListener && !window.__mcWeekToday515) {
+    window.__mcWeekToday515 = true;
+    window.addEventListener('click', function (e) {
+      try {
+        if (!e || !e.target || !e.target.closest) return;
+        if (!e.target.closest('.mc-tn-weekbtn-today')) return;
+        if (e.preventDefault) e.preventDefault();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        else if (e.stopPropagation) e.stopPropagation();
+        var now = new Date();
+        calState.anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+        viewState.weekOffset = 0;
+        viewState.dayFilter = '';
+        if (calendarApi && calendarApi.refresh) void calendarApi.refresh();
+        else drawCalendar();
+      } catch (err) { report(err); }
+    }, true);
+  }
 /* __CODE_ANCHOR__ */
 
   // ---------------------------------------------------------------------------
@@ -16817,7 +16877,7 @@
           id: 'day-planner',
           name: T('今日工作台', 'Today Workbench'),
           defaultVisible: !!settings.panelDefaultVisible,
-          icon: '<path d="M4 6h16M4 12h10M4 18h13"/>',
+          icon: '<path d="M4 5.2l1.7 1.7 3.3-3.4"/><path d="M12 5.5h8"/><path d="M4 11.2l1.7 1.7 3.3-3.4"/><path d="M12 11.5h8"/><path d="M4 17.2l1.7 1.7 3.3-3.4"/><path d="M12 17.5h8"/>',
           render: async function () {
             var wrap = el('div', 'mc-root mc-panel');
             panelState.el = wrap;
